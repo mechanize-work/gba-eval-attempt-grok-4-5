@@ -296,10 +296,55 @@ impl Cpu {
         }
     }
 
-    /// Optional SWI HLE. Prefer real BIOS for all numbers — the stub implements
-    /// Halt/IntrWait/CpuSet correctly once IRQ LR is `next+4` in both states.
-    fn hle_swi(&mut self, _bus: &mut Bus, _num: u32) -> bool {
-        false
+    /// SWI HLE. IntrWait/VBlankIntrWait are HLEd because the BIOS stub's
+    /// busy-wait on 0x03FFFFF8 only advances when an IE-masked IRQ runs; some
+    /// titles clear VBlank from IE then call VBlankIntrWait, which deadlocks
+    /// on the stub. Real BIOS on hardware has the same flag mirror, but games
+    /// in the wild expect the wait to re-enable the requested IRQs (as mGBA
+    /// and other HLE paths do). CpuSet/others use the real BIOS.
+    fn hle_swi(&mut self, bus: &mut Bus, num: u32) -> bool {
+        match num {
+            // Halt / Stop
+            0x02 | 0x03 => {
+                bus.halt = true;
+                self.halted = true;
+                true
+            }
+            // IntrWait(r0=clear_flag, r1=irq_mask)
+            0x04 => {
+                self.hle_intr_wait(bus, self.r[0], self.r[1]);
+                true
+            }
+            // VBlankIntrWait
+            0x05 => {
+                self.hle_intr_wait(bus, 1, 1);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// IntrWait: optionally ack matching IF bits, OR mask into IE, IME=1, halt.
+    fn hle_intr_wait(&mut self, bus: &mut Bus, clear_flag: u32, irq_mask: u32) {
+        let mask = (irq_mask as u16) & 0x3FFF;
+        if mask == 0 {
+            return;
+        }
+        if clear_flag != 0 {
+            bus.if_ &= !mask;
+            // Also clear the BIOS interrupt-check flags the stub IRQ handler
+            // maintains at 0x03FFFFF8 (mirrored IWRAM).
+            let lo = bus.iwram[0x7FF8];
+            let hi = bus.iwram[0x7FF9];
+            let cur = lo as u16 | ((hi as u16) << 8);
+            let n = cur & !mask;
+            bus.iwram[0x7FF8] = n as u8;
+            bus.iwram[0x7FF9] = (n >> 8) as u8;
+        }
+        bus.ie |= mask;
+        bus.ime = true;
+        bus.halt = true;
+        self.halted = true;
     }
 
     // ═══════════════════════════════════════════════════════
@@ -580,9 +625,8 @@ impl Cpu {
         if writeback {
             if rd == 15 {
                 if s {
-                    // already restored cpsr; just set PC
-                    self.bx(res | if self.cpsr & T != 0 { 1 } else { 0 });
-                    // Actually when S and rd=15, T comes from SPSR
+                    // CPSR already restored from SPSR above; T bit comes from
+                    // SPSR, not from the low bit of `res` (unlike BX).
                     if self.cpsr & T != 0 {
                         self.r[15] = res & !1;
                     } else {

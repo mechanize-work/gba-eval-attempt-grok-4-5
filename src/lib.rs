@@ -306,3 +306,4 @@ pub fn gba_debug_pal(h: &EmuHandle) -> String {
     s.push_str(&format!(" VRAmnz={}", vnz));
     s
 }
+
