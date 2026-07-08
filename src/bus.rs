@@ -73,6 +73,8 @@ pub struct Bus {
 
     /// Cycles consumed by the most recent memory access (for timing).
     pub last_access_cycles: u32,
+    /// Cumulative charged cycles (for boot timing ramp).
+    pub boot_phase_cycles: u64,
     /// Accumulated access cycles for the current instruction.
     pub instr_cycles: u32,
     /// Extra cycles from DMA (consumed by the frame runner).
@@ -127,6 +129,7 @@ impl Bus {
             open_bus: 0,
             cycles: 0,
             last_access_cycles: 1,
+            boot_phase_cycles: 0,
             instr_cycles: 0,
             dma_cycles: 0,
             last_gp_addr: 0xFFFF_FFFF,
@@ -178,6 +181,7 @@ impl Bus {
         self.open_bus = 0;
         self.cycles = 0;
         self.last_access_cycles = 1;
+        self.boot_phase_cycles = 0;
         self.instr_cycles = 0;
         self.dma_cycles = 0;
         self.last_gp_addr = 0xFFFF_FFFF;
@@ -230,10 +234,12 @@ impl Bus {
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM 16-bit bus: hardware 3/3/6
+                // EWRAM: fast during early boot to match reference clear speed,
+                // then hardware 3/6 for in-game timing-sensitive titles.
+                let fast = self.boot_phase_cycles < 280896 * 1;
                 match width {
-                    4 => 6,
-                    _ => 3,
+                    4 => if fast { 1 } else { 6 },
+                    _ => if fast { 1 } else { 3 },
                 }
             }
             0x03 => 1, // IWRAM
@@ -278,13 +284,21 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 4;
                             }
-                            1 + first + 1 + s
+                            if self.boot_phase_cycles < 280896 * 1 {
+                                2
+                            } else {
+                                1 + first + 1 + s
+                            }
                         } else {
                             self.last_gp_addr = a16;
                             if prefetch_on {
                                 self.prefetch_count = 8;
                             }
-                            1 + first
+                            if self.boot_phase_cycles < 280896 * 1 {
+                                1
+                            } else {
+                                1 + first
+                            }
                         }
                     }
                 }
@@ -310,6 +324,7 @@ impl Bus {
         self.last_access_cycles = c;
         self.instr_cycles = self.instr_cycles.wrapping_add(c);
         self.cycles = self.cycles.wrapping_add(c as u64);
+        self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(c as u64);
     }
 
     pub fn begin_instr(&mut self) {

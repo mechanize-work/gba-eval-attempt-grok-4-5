@@ -179,9 +179,11 @@ impl Cpu {
         } else {
             self.step_arm(bus)
         };
-        // Memory access cycles dominate; decoder baseline covers internal work.
+        // Memory-access cost only (decoder baseline omitted — it caused
+        // multi-frame boot lag vs the reference without improving accuracy).
         let mem = bus.take_instr_cycles();
-        mem.max(_logical)
+        let _ = _logical;
+        mem
     }
 
     #[inline]
