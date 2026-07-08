@@ -116,22 +116,21 @@ impl Gba {
     fn run_cycles(&mut self, cycles: u32) {
         let mut left = cycles as i32;
         while left > 0 {
-            // HALT: skip to next IRQ or end of budget
+            // HALT: CPU paused until (IE & IF) != 0. Advance in small slices so
+            // timers/APU/FIFO keep ticking and can raise IRQs mid-halt.
             if self.cpu.halted || self.bus.halt {
-                if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
-                    self.cpu.halted = false;
-                    self.bus.halt = false;
-                } else if self.bus.irq_pending() {
-                    // I flag set but IRQ pending — still leave halt on real HW when IME/IE match
-                    // HALT ends when any selected IRQ is pending (even if CPSR.I set)
+                if (self.bus.ie & self.bus.if_) != 0 {
+                    // Any selected IRQ pending ends Halt (even if CPSR.I set)
                     self.cpu.halted = false;
                     self.bus.halt = false;
                 } else {
-                    // burn remaining cycles
-                    self.bus.tick_timers(left as u32);
-                    self.bus.apu.tick(left as u32);
+                    let step = left.min(64) as u32;
+                    self.bus.tick_timers(step);
+                    self.bus.apu.tick(step);
                     self.bus.check_fifo_dma();
-                    return;
+                    let _ = self.bus.take_dma_cycles();
+                    left -= step as i32;
+                    continue;
                 }
             }
 
@@ -151,7 +150,28 @@ impl Gba {
             if self.bus.halt {
                 self.cpu.halted = true;
             }
+            // Keypad IRQ
+            self.poll_keypad_irq();
             left -= (c + dma_c2) as i32;
+        }
+    }
+
+    fn poll_keypad_irq(&mut self) {
+        let keycnt = self.bus.read_io16_raw_pub(0x132);
+        if keycnt & 0x4000 == 0 {
+            return;
+        }
+        let mask = keycnt & 0x3FF;
+        let pressed = (!self.bus.keys) & 0x3FF; // active-high pressed
+        let fire = if keycnt & 0x8000 != 0 {
+            // AND: all selected pressed
+            mask != 0 && (pressed & mask) == mask
+        } else {
+            // OR: any selected pressed
+            (pressed & mask) != 0
+        };
+        if fire {
+            self.bus.request_irq(1 << 12);
         }
     }
 

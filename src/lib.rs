@@ -170,3 +170,69 @@ pub extern "C" fn emu_audio_samples() -> i32 {
 pub extern "C" fn emu_audio_rate() -> i32 {
     with_gba(|gba| gba.audio_rate())
 }
+
+pub fn gba_debug_ppu(h: &EmuHandle) -> String {
+    let p = &h.0.bus.ppu;
+    let oam = &h.0.bus.oam;
+    let mut s = String::new();
+    s.push_str(&format!(
+        "BLDCNT={:04x} BLDALPHA={:04x} BLDY={:04x} MOSAIC={:04x}\n",
+        p.bldcnt, p.bldalpha, p.bldy, p.mosaic
+    ));
+    s.push_str(&format!(
+        "WININ={:04x} WINOUT={:04x} WIN0H={:04x} WIN1H={:04x} WIN0V={:04x} WIN1V={:04x}\n",
+        p.winin, p.winout, p.winh[0], p.winh[1], p.winv[0], p.winv[1]
+    ));
+    for bg in 0..4 {
+        s.push_str(&format!(
+            "BG{}CNT={:04x} HOFS={:04x} VOFS={:04x}\n",
+            bg, p.bgcnt[bg], p.bghofs[bg], p.bgvofs[bg]
+        ));
+    }
+    for i in 0..2 {
+        s.push_str(&format!(
+            "BG{i}PA={:04x} PB={:04x} PC={:04x} PD={:04x} X={:08x} Y={:08x} latch=({},{})\n",
+            p.bg_pa[i] as u16, p.bg_pb[i] as u16, p.bg_pc[i] as u16, p.bg_pd[i] as u16,
+            p.bg_x[i], p.bg_y[i], p.bg_x_latch[i], p.bg_y_latch[i],
+            i=i+2
+        ));
+    }
+    let mut n = 0;
+    for spr in 0..128 {
+        let o = spr * 8;
+        let a0 = oam[o] as u16 | ((oam[o+1] as u16)<<8);
+        let a1 = oam[o+2] as u16 | ((oam[o+3] as u16)<<8);
+        let a2 = oam[o+4] as u16 | ((oam[o+5] as u16)<<8);
+        let shape = (a0 >> 14) & 3;
+        let affine = a0 & 0x100 != 0;
+        let bit9 = a0 & 0x200 != 0;
+        if shape == 3 { continue; }
+        if !affine && bit9 { continue; }
+        let mode = (a0 >> 10) & 3;
+        let y = a0 & 0xFF;
+        let x = a1 & 0x1FF;
+        let prio = (a2 >> 10) & 3;
+        let tile = a2 & 0x3FF;
+        let size = (a1 >> 14) & 3;
+        let pidx = (a1 >> 9) & 0x1F;
+        s.push_str(&format!(
+            "OBJ{spr:03}: a0={a0:04x} a1={a1:04x} a2={a2:04x} xy=({x},{y}) sh={shape} sz={size} aff={affine} dbl={bit9} mode={mode} prio={prio} tile={tile} pidx={pidx}\n"
+        ));
+        n += 1;
+        if n > 40 { break; }
+    }
+    s.push_str(&format!("(listed {n} active OBJs)\n"));
+    // affine params used
+    for g in 0..32 {
+        let base = g * 0x20 + 6;
+        if base + 24 + 1 >= oam.len() { break; }
+        let pa = oam[base] as u16 | ((oam[base+1] as u16)<<8);
+        let pb = oam[base+8] as u16 | ((oam[base+9] as u16)<<8);
+        let pc = oam[base+16] as u16 | ((oam[base+17] as u16)<<8);
+        let pd = oam[base+24] as u16 | ((oam[base+25] as u16)<<8);
+        if pa == 0x100 && pb == 0 && pc == 0 && pd == 0x100 { continue; }
+        if pa == 0 && pb == 0 && pc == 0 && pd == 0 { continue; }
+        s.push_str(&format!("AFF{g:02}: PA={pa:04x} PB={pb:04x} PC={pc:04x} PD={pd:04x}\n"));
+    }
+    s
+}

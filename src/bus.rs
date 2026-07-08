@@ -334,6 +334,10 @@ impl Bus {
         }
     }
 
+    pub fn read_io16_raw_pub(&self, off: u32) -> u16 {
+        self.read_io16_raw(off)
+    }
+
     pub fn read8(&mut self, addr: u32) -> u8 {
         self.charge(addr, 1, false);
         self.read8_raw(addr)
@@ -857,41 +861,6 @@ impl Bus {
                 // HBlank DMA only during visible lines
                 if self.ppu.vcount < VISIBLE_LINES {
                     self.dma_run(ch);
-                }
-            }
-        }
-    }
-
-    pub fn dma_on_fifo_a(&mut self) {
-        for ch in 1..=2 {
-            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
-                // Sound FIFO special: always 4 words of 32-bit to FIFO A if dest matches
-                let dad = self.dma_dst[ch] & 0x0FFF_FFFF;
-                if dad == 0x0400_00A0 || dad == 0x0400_00A4 {
-                    self.dma_fifo(ch);
-                }
-            }
-        }
-    }
-
-    pub fn dma_on_fifo_b(&mut self) {
-        for ch in 1..=2 {
-            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
-                let dad = self.dma_dst[ch] & 0x0FFF_FFFF;
-                if dad == 0x0400_00A0 || dad == 0x0400_00A4 {
-                    // Only fire if this channel targets the right FIFO
-                    if (ch == 1 && dad == 0x0400_00A0) || (ch == 2 && dad == 0x0400_00A4) || true {
-                        // Check which FIFO needs refill
-                    }
-                }
-            }
-        }
-        // Simpler: for each FIFO-special DMA, if FIFO B is destination
-        for ch in 1..=2 {
-            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
-                let dad = self.dma_dst[ch] & 0x0FFF_FFFF;
-                if dad == 0x0400_00A4 {
-                    self.dma_fifo(ch);
                 }
             }
         }

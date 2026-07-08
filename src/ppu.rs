@@ -607,6 +607,7 @@ impl Ppu {
                 continue;
             }
             let colors256 = attr0 & 0x2000 != 0;
+            let obj_mosaic = attr0 & 0x1000 != 0;
             let mut y0 = (attr0 & 0xFF) as i32;
             if y0 >= 160 {
                 y0 -= 256;
@@ -624,7 +625,20 @@ impl Ppu {
             if (line as i32) < y0 || (line as i32) >= y0 + ah {
                 continue;
             }
-            let row = (line as i32) - y0;
+            let mos_v = if obj_mosaic {
+                (((self.mosaic >> 12) & 0xF) + 1) as i32
+            } else {
+                1
+            };
+            let mos_h = if obj_mosaic {
+                (((self.mosaic >> 8) & 0xF) + 1) as i32
+            } else {
+                1
+            };
+            let mut row = (line as i32) - y0;
+            if mos_v > 1 {
+                row = row / mos_v * mos_v;
+            }
 
             let (pa, pb, pc, pd) = if affine {
                 let pidx = ((attr1 >> 9) & 0x1F) as usize;
@@ -646,10 +660,11 @@ impl Ppu {
                 if sx < 0 || sx >= WIDTH as i32 {
                     continue;
                 }
+                let xi_m = if mos_h > 1 { xi / mos_h * mos_h } else { xi };
                 let (tx, ty) = if affine {
                     let half_w = aw / 2;
                     let half_h = ah / 2;
-                    let dx = xi - half_w;
+                    let dx = xi_m - half_w;
                     let dy = row - half_h;
                     let fx = (pa * dx + pb * dy) >> 8;
                     let fy = (pc * dx + pd * dy) >> 8;
@@ -660,7 +675,7 @@ impl Ppu {
                     }
                     (ttx, tty)
                 } else {
-                    let mut ttx = xi;
+                    let mut ttx = xi_m;
                     let mut tty = row;
                     if flip_h {
                         ttx = sw - 1 - ttx;
