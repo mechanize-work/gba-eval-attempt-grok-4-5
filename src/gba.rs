@@ -159,20 +159,23 @@ impl Gba {
     fn poll_keypad_irq(&mut self) {
         let keycnt = self.bus.read_io16_raw_pub(0x132);
         if keycnt & 0x4000 == 0 {
+            self.bus.key_irq_state = false;
             return;
         }
         let mask = keycnt & 0x3FF;
         let pressed = (!self.bus.keys) & 0x3FF; // active-high pressed
-        let fire = if keycnt & 0x8000 != 0 {
+        let cond = if keycnt & 0x8000 != 0 {
             // AND: all selected pressed
             mask != 0 && (pressed & mask) == mask
         } else {
             // OR: any selected pressed
             (pressed & mask) != 0
         };
-        if fire {
+        // Edge-trigger: fire once when condition becomes true
+        if cond && !self.bus.key_irq_state {
             self.bus.request_irq(1 << 12);
         }
+        self.bus.key_irq_state = cond;
     }
 
     pub fn framebuffer(&self) -> &[u32] {

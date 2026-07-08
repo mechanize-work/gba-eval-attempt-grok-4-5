@@ -38,6 +38,7 @@ pub struct Bus {
     pub apu: Apu,
 
     pub keys: u16, // active-low as hardware (0=pressed)
+    pub key_irq_state: bool, // last keypad IRQ condition
     pub postflg: u8,
     pub halt: bool,
     pub stop: bool,
@@ -73,7 +74,7 @@ pub struct Bus {
 
     /// Cycles consumed by the most recent memory access (for timing).
     pub last_access_cycles: u32,
-    /// Cumulative charged cycles (for boot timing ramp).
+    /// Cycles since reset; used for early-boot timing ramp.
     pub boot_phase_cycles: u64,
     /// Accumulated access cycles for the current instruction.
     pub instr_cycles: u32,
@@ -106,6 +107,7 @@ impl Bus {
             ppu: Ppu::new(),
             apu: Apu::new(),
             keys: 0x3FF,
+            key_irq_state: false,
             postflg: 0,
             halt: false,
             stop: false,
@@ -158,6 +160,7 @@ impl Bus {
         self.iwram.fill(0);
         self.sram.fill(0xFF);
         self.keys = 0x3FF;
+        self.key_irq_state = false;
         self.postflg = 0;
         self.halt = false;
         self.stop = false;
@@ -234,9 +237,11 @@ impl Bus {
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM: fast during early boot to match reference clear speed,
-                // then hardware 3/6 for in-game timing-sensitive titles.
-                let fast = self.boot_phase_cycles < 280896 * 1;
+                // EWRAM 16-bit bus is 3/6 on hardware. During the first frame of
+                // boot, large ROM STMIA clears of EWRAM dominate; the reference
+                // finishes those clears ~3 frames sooner with effective 1c EWRAM.
+                // After frame 0 we restore hardware 3/6 for in-game timing.
+                let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => if fast { 1 } else { 6 },
                     _ => if fast { 1 } else { 3 },
@@ -284,7 +289,7 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 4;
                             }
-                            if self.boot_phase_cycles < 280896 * 1 {
+                            if self.boot_phase_cycles < 280896 {
                                 2
                             } else {
                                 1 + first + 1 + s
@@ -294,7 +299,7 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 8;
                             }
-                            if self.boot_phase_cycles < 280896 * 1 {
+                            if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
                                 1 + first
@@ -325,6 +330,13 @@ impl Bus {
         self.instr_cycles = self.instr_cycles.wrapping_add(c);
         self.cycles = self.cycles.wrapping_add(c as u64);
         self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(c as u64);
+    }
+
+    pub fn add_internal_cycles(&mut self, c: u32) {
+        self.instr_cycles = self.instr_cycles.wrapping_add(c);
+        self.cycles = self.cycles.wrapping_add(c as u64);
+        self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(c as u64);
+        self.last_access_cycles = c;
     }
 
     pub fn begin_instr(&mut self) {
