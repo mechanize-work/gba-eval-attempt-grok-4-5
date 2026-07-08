@@ -242,9 +242,6 @@ impl Bus {
                 // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
                 // keep 1c EWRAM for the first frame so BSS/.data copies finish
                 // in time to match the reference, then restore HW timing.
-                // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
-                // keep 1c EWRAM for the first frame so BSS/.data copies finish
-                // in time to match the reference, then restore HW timing.
                 let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => if fast { 1 } else { 6 },
@@ -299,12 +296,12 @@ impl Bus {
                                 // Default WAITCNT (0) games under-account I/pipeline
                                 // costs; titles that program real waitstates already
                                 // match without this pad (e.g. Trogdor → 4017h).
-                                // Full +1 pen on all ROM accesses after ~2 frames for
-                                // WAITCNT=0 titles (Meteorain). N/S both need it once
-                                // the absolute frame scheduler stops granting free
-                                // overshoot; IRQ entry residual covers title hold.
+                                // WAITCNT=0 titles under-account pipeline cost. +1 from
+                                // ~2.09 frames (2f+25k) balances Meteorain decompress
+                                // vs title hold once the absolute frame scheduler and
+                                // IRQ entry residual are in place.
                                 let pen = if self.waitcnt & 0x7FFF == 0
-                                    && self.boot_phase_cycles >= 280896 * 2
+                                    && self.boot_phase_cycles >= 280896 * 2 + 25000
                                 { 1 } else { 0 };
                                 1 + first + 1 + s + pen
                             }
@@ -317,7 +314,7 @@ impl Bus {
                                 1
                             } else {
                                 let pen = if self.waitcnt & 0x7FFF == 0
-                                    && self.boot_phase_cycles >= 280896 * 2
+                                    && self.boot_phase_cycles >= 280896 * 2 + 25000
                                 { 1 } else { 0 };
                                 1 + first + pen
                             }

@@ -188,6 +188,7 @@ impl Gba {
         }
     }
 
+    #[allow(dead_code)]
     fn run_cycles(&mut self, cycles: u32) {
         let target = self.bus.cycles.wrapping_add(cycles as u64);
         self.run_until(target);

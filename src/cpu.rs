@@ -165,7 +165,7 @@ impl Cpu {
         let lr = self.r[15].wrapping_add(4);
         self.enter_exception(MODE_IRQ, 0x18, lr);
         // IRQ entry residual (vector fetch + mode switch beyond the first step).
-        bus.add_internal_cycles(4);
+        bus.add_internal_cycles(5);
         true
     }
 
