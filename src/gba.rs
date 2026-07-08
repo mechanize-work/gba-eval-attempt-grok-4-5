@@ -129,6 +129,7 @@ impl Gba {
                     let fifo_tm = (self.bus.tm_ctrl[0] & 0x80 != 0)
                         || (self.bus.tm_ctrl[1] & 0x80 != 0);
                     let step = left.min(if fifo_tm { 4 } else { 64 }) as u32;
+                    self.bus.advance_wall_cycles(step);
                     self.bus.tick_timers(step);
                     self.bus.apu.tick(step);
                     self.bus.check_fifo_dma();

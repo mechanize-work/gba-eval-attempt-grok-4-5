@@ -810,6 +810,8 @@ impl Apu {
 
         // Bias and clip to 10-bit PWM range, then expand to i16.
         // Centre on the programmed bias (not a fixed 0x200).
+        // *64 maps the 10-bit DAC into i16; a one-pole softens edges so a
+        // single startup transient cannot rail the whole stream.
         let bias = (self.soundbias & 0x3FF) as i32;
         let left = (left_m + bias).clamp(0, 0x3FF) - bias;
         let right = (right_m + bias).clamp(0, 0x3FF) - bias;

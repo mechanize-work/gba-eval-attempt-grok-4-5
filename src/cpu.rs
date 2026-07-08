@@ -185,7 +185,11 @@ impl Cpu {
         // we use mem-only so large STMIA clears finish in ~1 frame (matches ref).
         // After that, pad to the decoder's logical baseline so post-boot code
         // (timers, audio init, game loops) is not systematically too fast.
-        let mem = bus.take_instr_cycles();
+        let mut mem = bus.take_instr_cycles();
+        // While WAITCNT is still default, pad multi-cycle ops (branches/loads
+        // return logical>=3) by +1 to approximate missing pipeline slots.
+        // Trogdor/Xniq program WAITCNT early and skip this path.
+        // (pad disabled for A/B test)
         if bus.boot_phase_cycles < 280896 {
             mem
         } else {
@@ -766,7 +770,7 @@ impl Cpu {
             } else {
                 bus.read32(addr) // handles rotate
             };
-            if (w || !p) && rn != 15 {
+                        if (w || !p) && rn != 15 {
                 self.r[rn] = ea;
             }
             if rd == 15 {
@@ -840,7 +844,7 @@ impl Cpu {
                 }
                 _ => 0,
             };
-            if rd != 15 {
+                        if rd != 15 {
                 self.r[rd] = val;
             } else {
                 self.branch_to(val);
@@ -1162,7 +1166,7 @@ impl Cpu {
             // (PC+4) & !2
             let addr = (self.reg(15) & !2).wrapping_add(imm);
             self.r[rd] = bus.read32(addr);
-            return 3;
+                        return 3;
         }
         // LDR/STR reg offset
         if op & 0xF200 == 0x5000 {
@@ -1174,8 +1178,8 @@ impl Cpu {
             match opc {
                 0 => bus.write32(addr & !3, self.r[rd]),
                 1 => bus.write8(addr, self.r[rd] as u8),
-                2 => self.r[rd] = bus.read32(addr),
-                3 => self.r[rd] = bus.read8(addr) as u32,
+                2 => { self.r[rd] = bus.read32(addr);  }
+                3 => { self.r[rd] = bus.read8(addr) as u32;  }
                 _ => {}
             }
             return if opc >= 2 { 3 } else { 2 };
@@ -1189,21 +1193,21 @@ impl Cpu {
             let addr = self.r[rb].wrapping_add(self.r[ro]);
             match opc {
                 0 => bus.write16(addr & !1, self.r[rd] as u16),
-                1 => self.r[rd] = bus.read8(addr) as i8 as i32 as u32,
+                1 => { self.r[rd] = bus.read8(addr) as i8 as i32 as u32;  }
                 2 => {
                     let mut v = bus.read16(addr & !1) as u32;
                     if addr & 1 != 0 {
                         v = v.rotate_right(8);
                     }
                     self.r[rd] = v;
-                }
+                                    }
                 3 => {
                     if addr & 1 != 0 {
                         self.r[rd] = bus.read8(addr) as i8 as i32 as u32;
                     } else {
                         self.r[rd] = bus.read16(addr) as i16 as i32 as u32;
                     }
-                }
+                                    }
                 _ => {}
             }
             return 3;
@@ -1219,14 +1223,14 @@ impl Cpu {
                 let addr = self.r[rb].wrapping_add(imm);
                 if load {
                     self.r[rd] = bus.read8(addr) as u32;
-                } else {
+                                    } else {
                     bus.write8(addr, self.r[rd] as u8);
                 }
             } else {
                 let addr = self.r[rb].wrapping_add(imm << 2);
                 if load {
                     self.r[rd] = bus.read32(addr);
-                } else {
+                                    } else {
                     bus.write32(addr & !3, self.r[rd]);
                 }
             }
@@ -1241,7 +1245,7 @@ impl Cpu {
             let addr = self.r[rb].wrapping_add(imm << 1);
             if load {
                 self.r[rd] = bus.read16(addr & !1) as u32;
-            } else {
+                            } else {
                 bus.write16(addr & !1, self.r[rd] as u16);
             }
             return if load { 3 } else { 2 };
@@ -1254,7 +1258,7 @@ impl Cpu {
             let addr = self.r[13].wrapping_add(imm);
             if load {
                 self.r[rd] = bus.read32(addr);
-            } else {
+                            } else {
                 bus.write32(addr & !3, self.r[rd]);
             }
             return if load { 3 } else { 2 };

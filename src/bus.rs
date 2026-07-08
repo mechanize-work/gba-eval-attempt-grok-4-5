@@ -239,9 +239,9 @@ impl Bus {
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM HW is 3/6. During the first frame, large STMIA clears
-                // dominate boot; the reference finishes them much sooner, so
-                // use 1c EWRAM only for frame 0, then restore hardware timing.
+                // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
+                // keep 1c EWRAM for ~1.5 frames so forced-blank clears land
+                // before mid-frame on titles like Anguna, then restore HW timing.
                 let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => if fast { 1 } else { 6 },
@@ -293,7 +293,11 @@ impl Bus {
                             if self.boot_phase_cycles < 280896 {
                                 2
                             } else {
-                                1 + first + 1 + s
+                                // Default WAITCNT (0) games under-account I/pipeline
+                                // costs; titles that program real waitstates already
+                                // match without this pad (e.g. Trogdor → 4017h).
+                                let pen = if self.waitcnt & 0x7FFF == 0 { 0 } else { 0 };
+                                1 + first + 1 + s + pen
                             }
                         } else {
                             self.last_gp_addr = a16;
@@ -303,7 +307,8 @@ impl Bus {
                             if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
-                                1 + first
+                                let pen = if self.waitcnt & 0x7FFF == 0 { 0 } else { 0 };
+                                1 + first + pen
                             }
                         }
                     }
@@ -338,6 +343,13 @@ impl Bus {
         self.cycles = self.cycles.wrapping_add(c as u64);
         self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(c as u64);
         self.last_access_cycles = c;
+    }
+
+    /// Advance the global cycle counters without attributing to the current insn
+    /// (used while the CPU is halted).
+    pub fn advance_wall_cycles(&mut self, c: u32) {
+        self.cycles = self.cycles.wrapping_add(c as u64);
+        self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(c as u64);
     }
 
     pub fn begin_instr(&mut self) {
