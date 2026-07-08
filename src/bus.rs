@@ -230,7 +230,7 @@ impl Bus {
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM 16-bit bus: 3/3/6
+                // EWRAM 16-bit bus: hardware 3/3/6
                 match width {
                     4 => 6,
                     _ => 3,
@@ -282,7 +282,6 @@ impl Bus {
                         } else {
                             self.last_gp_addr = a16;
                             if prefetch_on {
-                                // After paying for this access, buffer fills with following halfwords
                                 self.prefetch_count = 8;
                             }
                             1 + first

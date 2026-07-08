@@ -179,7 +179,7 @@ impl Cpu {
         } else {
             self.step_arm(bus)
         };
-        // Memory access cycles dominate; add a small execute overhead
+        // Memory access cycles dominate; decoder baseline covers internal work.
         let mem = bus.take_instr_cycles();
         mem.max(_logical)
     }

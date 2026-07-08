@@ -53,44 +53,49 @@ impl Dot {
         if p.layer == 0xFF {
             return;
         }
-        // Skip if worse than bot and top occupied by non-bd
         let tops_bd = self.top.layer == 5;
 
-        // Equal-priority BG: lower index wins (we draw high→low, so allow replace)
-        if !tops_bd
-            && p.layer < 4
-            && self.top.layer < 4
-            && p.prio == self.top.prio
-            && p.layer > self.top.layer
-        {
-            // higher index already on top; ignore
-            // still maybe bot
-            if self.bot.layer == 0xFF || p.prio < self.bot.prio {
-                if p.layer != self.top.layer {
-                    self.bot = p;
-                }
-            }
-            return;
-        }
-
+        // Priority: lower prio number wins. At equal prio, OBJ beats BG.
+        // Equal-prio BG: lower BG index wins. Equal-prio OBJ: later put wins
+        // (sprites are drawn high-OAM→low-OAM so lower OAM index ends on top).
         let beats_top = tops_bd
             || p.prio < self.top.prio
             || (p.prio == self.top.prio && p.layer == 4 && self.top.layer != 4)
-            || (p.prio == self.top.prio && p.layer < 4 && self.top.layer < 4 && p.layer < self.top.layer);
+            || (p.prio == self.top.prio && p.layer == 4 && self.top.layer == 4)
+            || (p.prio == self.top.prio
+                && p.layer < 4
+                && self.top.layer < 4
+                && p.layer < self.top.layer);
 
         if beats_top {
-            if !tops_bd {
+            // Push old top to bot unless replacing OBJ with OBJ (lower OAM
+            // simply hides the previous sprite; BG underneath stays bot).
+            if !tops_bd && !(p.layer == 4 && self.top.layer == 4) {
                 self.bot = self.top;
             }
             self.top = p;
-        } else if p.layer != self.top.layer
-            && (self.bot.layer == 0xFF
-                || p.prio < self.bot.prio
-                || (p.prio == self.bot.prio && p.layer == 4 && self.bot.layer != 4)
-                || (p.prio == self.bot.prio && p.layer < self.bot.layer))
-        {
-            self.bot = p;
+            return;
         }
+
+        // Candidate for second target (behind top).
+        let beats_bot = self.bot.layer == 0xFF
+            || p.prio < self.bot.prio
+            || (p.prio == self.bot.prio && p.layer == 4 && self.bot.layer != 4)
+            || (p.prio == self.bot.prio && p.layer == 4 && self.bot.layer == 4)
+            || (p.prio == self.bot.prio
+                && p.layer < 4
+                && self.bot.layer < 4
+                && p.layer < self.bot.layer);
+
+        if !beats_bot {
+            return;
+        }
+
+        // Same non-OBJ layer as top is not a distinct second target.
+        if p.layer == self.top.layer && p.layer != 4 {
+            return;
+        }
+        self.bot = p;
     }
 }
 
@@ -301,7 +306,10 @@ impl Ppu {
     fn compose(&self, dot: &Dot, win_mask: u8) -> u16 {
         let bd_color = dot.bd;
         let mut top = dot.top;
-        let mut bot = if dot.bot.layer != 0xFF && dot.bot.layer != top.layer {
+        // Bot may share layer id with top only for OBJ-over-OBJ blending.
+        let bot_ok = dot.bot.layer != 0xFF
+            && (dot.bot.layer != top.layer || (top.layer == 4 && dot.bot.layer == 4));
+        let mut bot = if bot_ok {
             dot.bot
         } else if top.layer != 5 {
             Pix::bd(bd_color)

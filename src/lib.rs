@@ -236,3 +236,44 @@ pub fn gba_debug_ppu(h: &EmuHandle) -> String {
     }
     s
 }
+
+pub fn gba_cycles(h: &EmuHandle) -> u64 {
+    h.0.bus.cycles
+}
+pub fn gba_step_mut(h: &mut EmuHandle) -> u32 {
+    // Properly step with timers? Just CPU step
+    let c = h.0.cpu.step(&mut h.0.bus);
+    h.0.bus.tick_timers(c);
+    h.0.bus.apu.tick(c);
+    c
+}
+
+pub fn gba_waitcnt(h: &EmuHandle) -> u16 {
+    h.0.bus.waitcnt
+}
+
+pub fn gba_debug_state(h: &EmuHandle, f: u32) -> String {
+    let b = &h.0.bus;
+    let fb0 = h.0.bus.ppu.framebuffer[0];
+    let uniq = {
+        let mut s = std::collections::BTreeSet::new();
+        for &px in b.ppu.framebuffer.iter().step_by(80) { s.insert(px); }
+        s.len() as u32
+    };
+    format!(
+        "f{} PC={:08X} CPSR={:08X} DISPCNT={:04X} IE={:04X} IF={:04X} IME={} halt={} TM0={:04X}/{:04X}c{:04X} TM1={:04X}/{:04X}c{:04X} TM2={:04X}/{:04X} DMAcnt={:04X},{:04X},{:04X},{:04X} uniq={} fb0={:08X}",
+        f,
+        h.0.cpu.r[15],
+        h.0.cpu.cpsr,
+        b.ppu.dispcnt,
+        b.ie,
+        b.if_,
+        b.ime as u8,
+        (h.0.cpu.halted || b.halt) as u8,
+        b.tm_counter[0], b.tm_reload[0], b.tm_ctrl[0],
+        b.tm_counter[1], b.tm_reload[1], b.tm_ctrl[1],
+        b.tm_counter[2], b.tm_reload[2],
+        b.dma_cnt[0], b.dma_cnt[1], b.dma_cnt[2], b.dma_cnt[3],
+        uniq, fb0
+    )
+}
