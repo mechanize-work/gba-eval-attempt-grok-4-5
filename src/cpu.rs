@@ -179,12 +179,16 @@ impl Cpu {
         } else {
             self.step_arm(bus)
         };
-        // Memory-access cost drives timing. Decoder baseline is not added:
-        // padding I-cycles inflated boot clears past the 1-frame fast window
-        // used to align with the reference.
+        // Memory-access cost drives timing. During the boot-phase fast window
+        // we use mem-only so large STMIA clears finish in ~1 frame (matches ref).
+        // After that, pad to the decoder's logical baseline so post-boot code
+        // (timers, audio init, game loops) is not systematically too fast.
         let mem = bus.take_instr_cycles();
-        let _ = _logical;
-        mem
+        if bus.boot_phase_cycles < 280896 {
+            mem
+        } else {
+            mem.max(_logical)
+        }
     }
 
     #[inline]

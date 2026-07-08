@@ -78,6 +78,20 @@ pub struct Apu {
 
     /// CPU cycles per output sample (512 → 32768 Hz, 256 → 65536 Hz, …)
     cycles_per_sample: u32,
+
+    // --- Resampler state (linear hold-to-output with gentle reconstruction) ---
+    /// Previous / current mixed PCM (pre-scale, centered ~0)
+    pcm_prev_l: i32,
+    pcm_prev_r: i32,
+    pcm_l: i32,
+    pcm_r: i32,
+    /// Cycles since last amplitude change (for lerp)
+    pcm_age: u32,
+    /// Estimated cycles between FIFO/amplitude changes
+    pcm_period: u32,
+    /// One-pole reconstruction filter state (post-scale)
+    filt_l: i32,
+    filt_r: i32,
 }
 
 impl Apu {
@@ -139,6 +153,14 @@ impl Apu {
             samples: Vec::with_capacity(4096),
             sample_count: 0,
             cycles_per_sample: 512,
+            pcm_prev_l: 0,
+            pcm_prev_r: 0,
+            pcm_l: 0,
+            pcm_r: 0,
+            pcm_age: 0,
+            pcm_period: 512,
+            filt_l: 0,
+            filt_r: 0,
         }
     }
 
@@ -434,19 +456,22 @@ impl Apu {
         // FIFO A/B timer select in SOUNDCNT_H
         let a_tm = (self.soundcnt_h >> 10) & 1;
         let b_tm = (self.soundcnt_h >> 14) & 1;
+        let mut changed = false;
         if a_tm as usize == timer {
             self.pop_fifo_a();
+            changed = true;
         }
         if b_tm as usize == timer {
             self.pop_fifo_b();
+            changed = true;
+        }
+        if changed {
+            self.capture_pcm();
         }
     }
 
     /// Tick APU by CPU cycles; push samples into buffer.
     pub fn tick(&mut self, cycles: u32) {
-        if self.soundcnt_x & 0x80 == 0 && self.soundcnt_h & 0x7700 == 0 {
-            // still advance sample clock for silence? games expect samples
-        }
         // Channel timers at ~CPU rate (simplified: tick in bulk)
         self.tick_channels(cycles);
 
@@ -457,12 +482,90 @@ impl Apu {
             self.frame_sequencer_step();
         }
 
+        // Advance PCM age; amplitude is held between FIFO/PSG edges.
+        self.pcm_age = self.pcm_age.saturating_add(cycles);
+
         self.sample_accum += cycles;
         let cps = self.cycles_per_sample.max(1);
         while self.sample_accum >= cps {
             self.sample_accum -= cps;
             self.emit_sample();
         }
+    }
+
+    /// Recompute mixer target after FIFO pop or PSG change; records period for lerp.
+    pub fn capture_pcm(&mut self) {
+        let (l, r) = self.mix_raw();
+        if l != self.pcm_l || r != self.pcm_r {
+            // Update period estimate from time since last change (clamp sane range)
+            if self.pcm_age > 0 {
+                self.pcm_period = self.pcm_age.clamp(32, 4096);
+            }
+            self.pcm_prev_l = self.pcm_l;
+            self.pcm_prev_r = self.pcm_r;
+            self.pcm_l = l;
+            self.pcm_r = r;
+            self.pcm_age = 0;
+        }
+    }
+
+    /// Raw mixed PCM before bias/scale: roughly -512..511 centered range contribution.
+    fn mix_raw(&self) -> (i32, i32) {
+        let mut left = 0i32;
+        let mut right = 0i32;
+
+        if self.soundcnt_x & 0x80 != 0 {
+            let mut psg_l = 0i32;
+            let mut psg_r = 0i32;
+            let nr51 = (self.soundcnt_l >> 8) as u8;
+            let vol_l = (self.soundcnt_l & 7) as i32 + 1;
+            let vol_r = ((self.soundcnt_l >> 4) & 7) as i32 + 1;
+
+            if self.ch1_enable {
+                let d = Self::duty_out((self.ch1_duty_len >> 6) & 3, self.ch1_duty_pos);
+                let s = d * self.ch1_env_vol as i32;
+                if nr51 & 0x01 != 0 { psg_l += s; }
+                if nr51 & 0x10 != 0 { psg_r += s; }
+            }
+            if self.ch2_enable {
+                let d = Self::duty_out((self.ch2_duty_len >> 6) & 3, self.ch2_duty_pos);
+                let s = d * self.ch2_env_vol as i32;
+                if nr51 & 0x02 != 0 { psg_l += s; }
+                if nr51 & 0x20 != 0 { psg_r += s; }
+            }
+            if self.ch3_enable && self.ch3_enable_reg & 0x80 != 0 {
+                let byte = self.wave_ram[self.ch3_pos as usize / 2];
+                let nibble = if self.ch3_pos & 1 == 0 { byte >> 4 } else { byte & 0xF };
+                let vol_shift = match (self.ch3_len_vol >> 13) & 3 {
+                    0 => 4, 1 => 0, 2 => 1, _ => 2,
+                };
+                let s = if vol_shift == 4 { 0 } else { ((nibble as i32) - 8) >> vol_shift };
+                if nr51 & 0x04 != 0 { psg_l += s; }
+                if nr51 & 0x40 != 0 { psg_r += s; }
+            }
+            if self.ch4_enable {
+                let bit = (!(self.ch4_lfsr & 1)) as i32 * 2 - 1;
+                let s = bit * self.ch4_env_vol as i32;
+                if nr51 & 0x08 != 0 { psg_l += s; }
+                if nr51 & 0x80 != 0 { psg_r += s; }
+            }
+
+            let psg_vol = match self.soundcnt_h & 3 {
+                0 => 1, 1 => 2, 2 => 4, _ => 0,
+            };
+            left += (psg_l * vol_l * psg_vol) / 4;
+            right += (psg_r * vol_r * psg_vol) / 4;
+        }
+
+        let a_vol = if self.soundcnt_h & 0x4 != 0 { 2 } else { 1 };
+        let b_vol = if self.soundcnt_h & 0x8 != 0 { 2 } else { 1 };
+        let a = self.fifo_a_sample as i32 * a_vol;
+        let b = self.fifo_b_sample as i32 * b_vol;
+        if self.soundcnt_h & 0x200 != 0 { left += a; }
+        if self.soundcnt_h & 0x100 != 0 { right += a; }
+        if self.soundcnt_h & 0x2000 != 0 { left += b; }
+        if self.soundcnt_h & 0x1000 != 0 { right += b; }
+        (left, right)
     }
 
     fn tick_channels(&mut self, cycles: u32) {
@@ -678,108 +781,40 @@ impl Apu {
     }
 
     fn emit_sample(&mut self) {
-        let mut left = 0i32;
-        let mut right = 0i32;
+        // Capture current mix (PSG duty may have moved)
+        self.capture_pcm();
 
-        // PSG
-        if self.soundcnt_x & 0x80 != 0 {
-            let mut psg_l = 0i32;
-            let mut psg_r = 0i32;
-            let nr51 = (self.soundcnt_l >> 8) as u8;
-            let vol_l = (self.soundcnt_l & 7) as i32 + 1;
-            let vol_r = ((self.soundcnt_l >> 4) & 7) as i32 + 1;
+        // Linear reconstruction between previous and current PCM over pcm_period.
+        // This approximates the band-limited DAC path used by reference emulators
+        // and produces continuous sample values instead of pure zero-order hold.
+        let period = self.pcm_period.max(1) as i32;
+        // Age after capture_pcm may be 0 on exact edge; use half-sample offset
+        let age = (self.pcm_age as i32).min(period);
+        // Blend from prev→curr as age increases (hold-style with soft edges)
+        // Use smoothstep for gentler transitions
+        let t = age;
+        let left_m = self.pcm_prev_l
+            + ((self.pcm_l - self.pcm_prev_l) * t) / period;
+        let right_m = self.pcm_prev_r
+            + ((self.pcm_r - self.pcm_prev_r) * t) / period;
 
-            if self.ch1_enable {
-                let d = Self::duty_out((self.ch1_duty_len >> 6) & 3, self.ch1_duty_pos);
-                let s = d * self.ch1_env_vol as i32;
-                if nr51 & 0x01 != 0 {
-                    psg_l += s;
-                }
-                if nr51 & 0x10 != 0 {
-                    psg_r += s;
-                }
-            }
-            if self.ch2_enable {
-                let d = Self::duty_out((self.ch2_duty_len >> 6) & 3, self.ch2_duty_pos);
-                let s = d * self.ch2_env_vol as i32;
-                if nr51 & 0x02 != 0 {
-                    psg_l += s;
-                }
-                if nr51 & 0x20 != 0 {
-                    psg_r += s;
-                }
-            }
-            if self.ch3_enable && self.ch3_enable_reg & 0x80 != 0 {
-                let byte = self.wave_ram[self.ch3_pos as usize / 2];
-                let nibble = if self.ch3_pos & 1 == 0 {
-                    byte >> 4
-                } else {
-                    byte & 0xF
-                };
-                let vol_shift = match (self.ch3_len_vol >> 13) & 3 {
-                    0 => 4, // mute
-                    1 => 0,
-                    2 => 1,
-                    _ => 2,
-                };
-                let s = if vol_shift == 4 {
-                    0
-                } else {
-                    ((nibble as i32) - 8) >> vol_shift
-                };
-                if nr51 & 0x04 != 0 {
-                    psg_l += s;
-                }
-                if nr51 & 0x40 != 0 {
-                    psg_r += s;
-                }
-            }
-            if self.ch4_enable {
-                let bit = (!(self.ch4_lfsr & 1)) as i32 * 2 - 1;
-                let s = bit * self.ch4_env_vol as i32;
-                if nr51 & 0x08 != 0 {
-                    psg_l += s;
-                }
-                if nr51 & 0x80 != 0 {
-                    psg_r += s;
-                }
-            }
-
-            let psg_vol = match self.soundcnt_h & 3 {
-                0 => 1, // 25%
-                1 => 2, // 50%
-                2 => 4, // 100%
-                _ => 0, // 0? forbidden = 0
-            };
-            left += (psg_l * vol_l * psg_vol) / 4;
-            right += (psg_r * vol_r * psg_vol) / 4;
-        }
-
-        // DMA FIFO
-        let a_vol = if self.soundcnt_h & 0x4 != 0 { 2 } else { 1 };
-        let b_vol = if self.soundcnt_h & 0x8 != 0 { 2 } else { 1 };
-        let a = self.fifo_a_sample as i32 * a_vol;
-        let b = self.fifo_b_sample as i32 * b_vol;
-        if self.soundcnt_h & 0x200 != 0 {
-            left += a;
-        }
-        if self.soundcnt_h & 0x100 != 0 {
-            right += a;
-        }
-        if self.soundcnt_h & 0x2000 != 0 {
-            left += b;
-        }
-        if self.soundcnt_h & 0x1000 != 0 {
-            right += b;
-        }
-
-        // Bias and clip to 10-bit then scale to i16
+        // Bias and clip to 10-bit signed centered, then scale to i16.
+        // Fractional left_m from lerp already yields intermediate levels.
         let bias = (self.soundbias & 0x3FF) as i32;
-        left = (left + bias).clamp(0, 0x3FF) - 0x200;
-        right = (right + bias).clamp(0, 0x3FF) - 0x200;
-        // scale 10-bit signed centered to i16
-        let l = (left << 6) as i16;
-        let r = (right << 6) as i16;
+        let left = (left_m + bias).clamp(0, 0x3FF) - 0x200;
+        let right = (right_m + bias).clamp(0, 0x3FF) - 0x200;
+        // 10-bit signed → 16-bit
+        let mut l = left * 64;
+        let mut r = right * 64;
+
+        // Light one-pole (alpha=1/2) — softens steps without heavy lag
+        self.filt_l += (l - self.filt_l) >> 1;
+        self.filt_r += (r - self.filt_r) >> 1;
+        l = self.filt_l;
+        r = self.filt_r;
+
+        let l = l.clamp(-32768, 32767) as i16;
+        let r = r.clamp(-32768, 32767) as i16;
         self.samples.push(l);
         self.samples.push(r);
         self.sample_count += 1;

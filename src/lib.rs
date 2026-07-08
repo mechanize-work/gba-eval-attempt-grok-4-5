@@ -290,3 +290,17 @@ pub fn gba_debug_sound(h: &EmuHandle) -> String {
         b.tm_counter[0], b.tm_ctrl[0], b.dma_ctrl[1], b.dma_ctrl[2]
     )
 }
+
+pub fn gba_debug_pal(h: &EmuHandle) -> String {
+    let p = &h.0.bus.palette;
+    let mut s = String::new();
+    s.push_str("PAL:");
+    for i in 0..16 {
+        let v = p[i*2] as u16 | ((p[i*2+1] as u16)<<8);
+        s.push_str(&format!(" {:04X}", v));
+    }
+    let mut vnz = 0u32;
+    for &b in h.0.bus.vram.iter() { if b != 0 { vnz += 1; } }
+    s.push_str(&format!(" VRAmnz={}", vnz));
+    s
+}

@@ -128,7 +128,7 @@ impl Gba {
                     // DirectSound pops stay tightly paced with the sample clock.
                     let fifo_tm = (self.bus.tm_ctrl[0] & 0x80 != 0)
                         || (self.bus.tm_ctrl[1] & 0x80 != 0);
-                    let step = left.min(if fifo_tm { 16 } else { 64 }) as u32;
+                    let step = left.min(if fifo_tm { 4 } else { 64 }) as u32;
                     self.bus.tick_timers(step);
                     self.bus.apu.tick(step);
                     self.bus.check_fifo_dma();

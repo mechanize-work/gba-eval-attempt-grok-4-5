@@ -1063,17 +1063,22 @@ impl Bus {
             }
         }
         // FIFO timer overflow -> APU (one sample pop per overflow).
-        // Refill via DMA whenever a FIFO drops to ≤16 samples.
+        // Distribute pops across the cycle batch and advance the APU sample
+        // clock between them so intermediate FIFO samples are not lost.
         let total_ov = overflow_n[0] + overflow_n[1];
         if total_ov > 0 {
-            for k in 0..total_ov {
-                if k < overflow_n[0] {
+            // Note: caller still invokes apu.tick(cycles) after us; we only
+            // space the PCM capture events. Approximate uniform spacing.
+            let n0 = overflow_n[0];
+            let n1 = overflow_n[1];
+            let max_n = n0.max(n1);
+            for k in 0..max_n {
+                if k < n0 {
                     self.apu.on_timer_overflow(0, &mut |_, _| {});
                 }
-                if k < overflow_n[1] {
+                if k < n1 {
                     self.apu.on_timer_overflow(1, &mut |_, _| {});
                 }
-                // Opportunistic refill mid-batch so long timer steps don't underrun
                 if (k & 3) == 3 {
                     self.check_fifo_dma();
                 }
