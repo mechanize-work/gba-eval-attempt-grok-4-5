@@ -156,6 +156,10 @@ impl Apu {
         *self = Self::new();
     }
 
+    pub fn snd_l(&self) -> u16 { self.soundcnt_l }
+    pub fn snd_h(&self) -> u16 { self.soundcnt_h }
+    pub fn snd_x(&self) -> u16 { self.soundcnt_x }
+    pub fn snd_bias(&self) -> u16 { self.soundbias }
     pub fn fifo_a_len(&self) -> usize {
         self.fifo_a_len
     }
@@ -205,9 +209,12 @@ impl Apu {
     }
 
     pub fn write16(&mut self, off: u32, val: u16) {
-        if self.soundcnt_x & 0x80 == 0 && !matches!(off, 0x084 | 0x088) {
-            // When master off, only soundcnt_x and bias writable (and wave ram on some hw)
-            if !(0x090..=0x09E).contains(&off) {
+        // When master is off, PSG channel regs (0x060–0x07E) are locked. Direct-sound
+        // controls SOUNDCNT_L/H, master (X), bias, and wave RAM remain writable so
+        // games can configure FIFO routing before enabling the master bit.
+        if self.soundcnt_x & 0x80 == 0 {
+            let psg = (0x060..0x080).contains(&off);
+            if psg {
                 return;
             }
         }

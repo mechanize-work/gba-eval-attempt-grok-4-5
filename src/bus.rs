@@ -292,6 +292,21 @@ impl Bus {
             0x0E | 0x0F => 1 + self.sram_wait(),
             _ => 1,
         };
+        // While the bus is busy with non-GamePak work, the GamePak prefetch
+        // unit can fill (if enabled). Approximate: one halfword per sequential
+        // wait period of free cycles.
+        if !matches!(region, 0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D)
+            && self.waitcnt & 0x4000 != 0
+            && c > 1
+        {
+            let (_, s) = self.ws_n_s(0);
+            let seq_cost = 1 + s;
+            if seq_cost > 0 {
+                let fill = (c - 1) / seq_cost;
+                self.prefetch_count = (self.prefetch_count + fill).min(8);
+            }
+        }
+
         self.last_access_cycles = c;
         self.instr_cycles = self.instr_cycles.wrapping_add(c);
         self.cycles = self.cycles.wrapping_add(c as u64);
@@ -966,7 +981,9 @@ impl Bus {
 
     /// Advance timers by `cycles` CPU cycles. Returns nothing; sets IRQs.
     pub fn tick_timers(&mut self, cycles: u32) {
-        let mut overflow = [false; 4];
+        // Count overflows (not just a flag) so FIFO DirectSound pops once per
+        // overflow when a large cycle batch spans multiple timer ticks.
+        let mut overflow_n = [0u32; 4];
         for i in 0..4 {
             let ctrl = self.tm_ctrl[i];
             if ctrl & 0x80 == 0 {
@@ -989,7 +1006,7 @@ impl Bus {
                 self.tm_counter[i] = n;
                 if car {
                     self.tm_counter[i] = self.tm_reload[i];
-                    overflow[i] = true;
+                    overflow_n[i] += 1;
                     if ctrl & 0x40 != 0 {
                         self.request_irq(1 << (3 + i));
                     }
@@ -1002,7 +1019,7 @@ impl Bus {
                             self.tm_counter[c] = n2;
                             if car2 {
                                 self.tm_counter[c] = self.tm_reload[c];
-                                overflow[c] = true;
+                                overflow_n[c] += 1;
                                 if cc & 0x40 != 0 {
                                     self.request_irq(1 << (3 + c));
                                 }
@@ -1017,20 +1034,24 @@ impl Bus {
                 }
             }
         }
-        // FIFO timer overflow -> APU
-        if overflow[0] {
-            self.apu.on_timer_overflow(0, &mut |need_a, need_b| {
-                if need_a {
-                    // fire FIFO A DMA
+        // FIFO timer overflow -> APU (one sample pop per overflow).
+        // Refill via DMA whenever a FIFO drops to ≤16 samples.
+        let total_ov = overflow_n[0] + overflow_n[1];
+        if total_ov > 0 {
+            for k in 0..total_ov {
+                if k < overflow_n[0] {
+                    self.apu.on_timer_overflow(0, &mut |_, _| {});
                 }
-                if need_b {}
-            });
+                if k < overflow_n[1] {
+                    self.apu.on_timer_overflow(1, &mut |_, _| {});
+                }
+                // Opportunistic refill mid-batch so long timer steps don't underrun
+                if (k & 3) == 3 {
+                    self.check_fifo_dma();
+                }
+            }
+            self.check_fifo_dma();
         }
-        if overflow[1] {
-            self.apu.on_timer_overflow(1, &mut |_, _| {});
-        }
-        // Check FIFO DMA after timer tick
-        self.check_fifo_dma();
     }
 
     pub fn check_fifo_dma(&mut self) {

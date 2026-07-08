@@ -277,3 +277,16 @@ pub fn gba_debug_state(h: &EmuHandle, f: u32) -> String {
         uniq, fb0
     )
 }
+
+
+
+pub fn gba_debug_sound(h: &EmuHandle) -> String {
+    let b = &h.0.bus;
+    let a = &b.apu;
+    format!(
+        "L={:04X} H={:04X} X={:04X} BIAS={:04X} fifoA={} fifoB={} rate={} samp={} TM0c={:04X} TM0ctrl={:04X} DM1={:04X} DM2={:04X}",
+        a.snd_l(), a.snd_h(), a.snd_x(), a.snd_bias(),
+        a.fifo_a_len(), a.fifo_b_len(), a.sample_rate_hz(), a.sample_count,
+        b.tm_counter[0], b.tm_ctrl[0], b.dma_ctrl[1], b.dma_ctrl[2]
+    )
+}
