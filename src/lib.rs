@@ -30,6 +30,13 @@ pub fn gba_set_keys(h: &mut EmuHandle, k: u32) {
 pub fn gba_audio_pairs(h: &EmuHandle) -> usize {
     h.0.audio_buffer().len() / 2
 }
+pub fn gba_take_audio(h: &mut EmuHandle) -> Vec<i16> {
+    let s = h.0.audio_buffer().to_vec();
+    h.0.audio_out.clear();
+    h.0.audio_pairs = 0;
+    s
+}
+
 pub fn gba_cpu_pc(h: &EmuHandle) -> u32 {
     h.0.cpu.r[15]
 }
@@ -42,6 +49,18 @@ pub fn gba_vcount(h: &EmuHandle) -> u16 {
 pub fn gba_dispcnt(h: &EmuHandle) -> u16 {
     h.0.bus.ppu.dispcnt
 }
+pub fn gba_step(h: &mut EmuHandle) -> bool {
+    // Single CPU step with timing side effects minimal
+    if h.0.bus.irq_pending() && h.0.cpu.cpsr & (1<<7) == 0 {
+        h.0.cpu.check_irq(&h.0.bus);
+    }
+    let c = h.0.cpu.step(&mut h.0.bus);
+    h.0.bus.tick_timers(c);
+    h.0.bus.apu.tick(c);
+    if h.0.bus.halt { h.0.cpu.halted = true; }
+    !h.0.cpu.halted
+}
+
 
 static STATE: Mutex<Option<Box<Gba>>> = Mutex::new(None);
 static ROM_BUF: Mutex<Option<Vec<u8>>> = Mutex::new(None);

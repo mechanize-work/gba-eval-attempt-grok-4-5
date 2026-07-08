@@ -173,11 +173,15 @@ impl Cpu {
                 return 1;
             }
         }
-        if self.cpsr & T != 0 {
+        bus.begin_instr();
+        let _logical = if self.cpsr & T != 0 {
             self.step_thumb(bus)
         } else {
             self.step_arm(bus)
-        }
+        };
+        // Memory access cycles dominate; add a small execute overhead
+        let mem = bus.take_instr_cycles();
+        mem.max(_logical)
     }
 
     #[inline]
@@ -1259,46 +1263,37 @@ impl Cpu {
                 self.r[rb] = self.r[rb].wrapping_add(0x40);
                 return 3;
             }
-            let mut addr = self.r[rb];
             let rb_in = list & (1 << rb) != 0;
             let first = list.trailing_zeros() as usize;
+            let count = list.count_ones();
+            let old_base = self.r[rb];
+            let final_wb = old_base.wrapping_add(4 * count);
+            let mut addr = old_base;
             for i in 0..8 {
-                if list & (1 << i) != 0 {
-                    if load {
-                        self.r[i] = bus.read32(addr);
-                    } else if i == rb && rb_in && i != first {
-                        // store written-back value for subsequent
-                        bus.write32(addr, self.r[rb]); // will be wrong; use final
-                    } else {
-                        bus.write32(addr, self.r[i]);
-                    }
-                    addr += 4;
+                if list & (1 << i) == 0 {
+                    continue;
                 }
-            }
-            // Fix STMIA with rb in list: ARM7 stores OLD base if rb is first, else NEW
-            if !load && rb_in {
-                // re-do carefully
-                let old_base = self.r[rb];
-                let mut a = old_base;
-                let final_wb = old_base + 4 * list.count_ones();
-                for i in 0..8 {
-                    if list & (1 << i) != 0 {
-                        let v = if i == rb {
-                            if i == first {
-                                old_base
-                            } else {
-                                final_wb
-                            }
+                if load {
+                    let v = bus.read32(addr);
+                    // If loading rb, still write; writeback suppressed later
+                    self.r[i] = v;
+                } else {
+                    // ARM7: if rb in list, store OLD base if rb is first, else NEW (final)
+                    let v = if i == rb && rb_in {
+                        if i == first {
+                            old_base
                         } else {
-                            self.r[i]
-                        };
-                        bus.write32(a, v);
-                        a += 4;
-                    }
+                            final_wb
+                        }
+                    } else {
+                        self.r[i]
+                    };
+                    bus.write32(addr, v);
                 }
+                addr = addr.wrapping_add(4);
+            }
+            if !(load && rb_in) {
                 self.r[rb] = final_wb;
-            } else if !(load && rb_in) {
-                self.r[rb] = addr;
             }
             return 3;
         }

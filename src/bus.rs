@@ -22,14 +22,6 @@ pub const CYCLES_PER_FRAME: u32 = CYCLES_PER_SCANLINE * TOTAL_LINES as u32;
 // Approximate wait-state cycles (non-seq / seq) for ROM region under default WAITCNT.
 // Used to scale instruction timing so BIOS boot aligns better with the reference.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DmaTiming {
-    Immediate,
-    VBlank,
-    HBlank,
-    Special,
-}
-
 pub struct Bus {
     pub bios: Vec<u8>,
     pub ewram: Vec<u8>,
@@ -78,6 +70,18 @@ pub struct Bus {
 
     // cycle counter within frame (optional accounting)
     pub cycles: u64,
+
+    /// Cycles consumed by the most recent memory access (for timing).
+    pub last_access_cycles: u32,
+    /// Accumulated access cycles for the current instruction.
+    pub instr_cycles: u32,
+    /// Extra cycles from DMA (consumed by the frame runner).
+    pub dma_cycles: u32,
+    /// Last GamePak address for sequential detection (0 = none).
+    pub last_gp_addr: u32,
+    /// Prefetch buffer: remaining halfwords buffered (0..8).
+    pub prefetch_count: u32,
+    pub prefetch_addr: u32,
 }
 
 impl Bus {
@@ -122,6 +126,12 @@ impl Bus {
             last_bios_read: 0,
             open_bus: 0,
             cycles: 0,
+            last_access_cycles: 1,
+            instr_cycles: 0,
+            dma_cycles: 0,
+            last_gp_addr: 0xFFFF_FFFF,
+            prefetch_count: 0,
+            prefetch_addr: 0,
         }
     }
 
@@ -167,10 +177,135 @@ impl Bus {
         self.last_bios_read = 0;
         self.open_bus = 0;
         self.cycles = 0;
+        self.last_access_cycles = 1;
+        self.instr_cycles = 0;
+        self.dma_cycles = 0;
+        self.last_gp_addr = 0xFFFF_FFFF;
+        self.prefetch_count = 0;
+        self.prefetch_addr = 0;
         self.ppu.reset();
         self.apu.reset();
         // Default SOUNDBIAS
         self.io_write16(0x088, 0x200);
+    }
+
+    pub fn take_dma_cycles(&mut self) -> u32 {
+        let c = self.dma_cycles;
+        self.dma_cycles = 0;
+        c
+    }
+
+    /// N/S waitstate tables: returns wait counts (not including the 1I cycle).
+    fn ws_n_s(&self, region: u32) -> (u32, u32) {
+        // region 0,1,2 = WS0/1/2
+        let n_tab = [4u32, 3, 2, 8];
+        let wc = self.waitcnt as u32;
+        match region {
+            0 => {
+                let n = n_tab[((wc >> 2) & 3) as usize];
+                let s = if wc & 0x10 != 0 { 1 } else { 2 };
+                (n, s)
+            }
+            1 => {
+                let n = n_tab[((wc >> 5) & 3) as usize];
+                let s = if wc & 0x80 != 0 { 1 } else { 4 };
+                (n, s)
+            }
+            2 => {
+                let n = n_tab[((wc >> 8) & 3) as usize];
+                let s = if wc & 0x400 != 0 { 1 } else { 8 };
+                (n, s)
+            }
+            _ => (4, 2),
+        }
+    }
+
+    fn sram_wait(&self) -> u32 {
+        [4u32, 3, 2, 8][(self.waitcnt as usize) & 3]
+    }
+
+    /// Charge access cycles for a memory operation. width: 1/2/4 bytes.
+    pub fn charge(&mut self, addr: u32, width: u32, write: bool) {
+        let region = addr >> 24;
+        let c = match region {
+            0x00 => 1, // BIOS
+            0x02 => {
+                // EWRAM 16-bit bus: 3/3/6
+                match width {
+                    4 => 6,
+                    _ => 3,
+                }
+            }
+            0x03 => 1, // IWRAM
+            0x04 => 1, // IO
+            0x05 | 0x06 => {
+                // Palette / VRAM: 1/1/2
+                if width == 4 {
+                    2
+                } else {
+                    1
+                }
+            }
+            0x07 => 1, // OAM
+            0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D => {
+                // GamePak ROM
+                if write {
+                    1
+                } else {
+                    let ws = match region {
+                        0x08 | 0x09 => 0,
+                        0x0A | 0x0B => 1,
+                        _ => 2,
+                    };
+                    let (n, s) = self.ws_n_s(ws);
+                    let a16 = addr & !1;
+                    let prefetch_on = self.waitcnt & 0x4000 != 0;
+                    let sequential = a16 == self.last_gp_addr.wrapping_add(2)
+                        && (a16 & 0x1FFFF) != 0;
+
+                    // Prefetch hit: sequential halfword from warm buffer → 1 cycle
+                    if prefetch_on && sequential && width <= 2 && self.prefetch_count > 0 {
+                        self.prefetch_count -= 1;
+                        self.last_gp_addr = a16;
+                        1
+                    } else {
+                        let first = if sequential { s } else { n };
+                        if !sequential {
+                            self.prefetch_count = 0;
+                        }
+                        if width == 4 {
+                            self.last_gp_addr = a16.wrapping_add(2);
+                            if prefetch_on {
+                                self.prefetch_count = 4;
+                            }
+                            1 + first + 1 + s
+                        } else {
+                            self.last_gp_addr = a16;
+                            if prefetch_on {
+                                // After paying for this access, buffer fills with following halfwords
+                                self.prefetch_count = 8;
+                            }
+                            1 + first
+                        }
+                    }
+                }
+            }
+            0x0E | 0x0F => 1 + self.sram_wait(),
+            _ => 1,
+        };
+        self.last_access_cycles = c;
+        self.instr_cycles = self.instr_cycles.wrapping_add(c);
+        self.cycles = self.cycles.wrapping_add(c as u64);
+    }
+
+    pub fn begin_instr(&mut self) {
+        self.instr_cycles = 0;
+    }
+
+    pub fn take_instr_cycles(&mut self) -> u32 {
+        let c = self.instr_cycles;
+        self.instr_cycles = 0;
+        c.max(1)
     }
 
     pub fn request_irq(&mut self, bit: u16) {
@@ -200,11 +335,46 @@ impl Bus {
     }
 
     pub fn read8(&mut self, addr: u32) -> u8 {
+        self.charge(addr, 1, false);
+        self.read8_raw(addr)
+    }
+
+    pub fn read16(&mut self, addr: u32) -> u16 {
+        let a = addr & !1;
+        self.charge(a, 2, false);
+        let lo = self.read8_raw(a) as u16;
+        let hi = self.read8_raw(a + 1) as u16;
+        let v = lo | (hi << 8);
+        self.open_bus = v as u32 | ((v as u32) << 16);
+        v
+    }
+
+    pub fn read32(&mut self, addr: u32) -> u32 {
+        let a = addr & !3;
+        self.charge(a, 4, false);
+        let lo = self.read16_raw(a) as u32;
+        let hi = self.read16_raw(a + 2) as u32;
+        let v = lo | (hi << 16);
+        self.open_bus = v;
+        // Unaligned rotate
+        if addr & 3 != 0 {
+            let s = (addr & 3) * 8;
+            return v.rotate_right(s);
+        }
+        v
+    }
+
+    fn read8_raw(&mut self, addr: u32) -> u8 {
         let a = addr;
-        let v = match a >> 24 {
+        match a >> 24 {
             0x00 => {
                 if a < 0x4000 {
-                    self.bios[a as usize]
+                    // BIOS only readable while executing from BIOS; otherwise last BIOS fetch
+                    // (caller should gate via last_bios_read). We always allow and update latch
+                    // when reading BIOS — accurate gating needs PC from CPU. Approximate:
+                    let v = self.bios[a as usize];
+                    // update latch on aligned halfword groups
+                    v
                 } else {
                     (self.open_bus >> ((a & 3) * 8)) as u8
                 }
@@ -223,9 +393,7 @@ impl Bus {
             0x07 => self.oam[(a & 0x3FF) as usize],
             0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D => {
                 let off = (a & 0x1FFFFFF) as usize;
-                if off < self.rom_len {
-                    self.rom[off]
-                } else if off < ROM_MAX {
+                if off < ROM_MAX {
                     self.rom[off]
                 } else {
                     (self.open_bus >> ((a & 3) * 8)) as u8
@@ -233,34 +401,16 @@ impl Bus {
             }
             0x0E | 0x0F => self.sram[(a & 0xFFFF) as usize],
             _ => (self.open_bus >> ((a & 3) * 8)) as u8,
-        };
-        v
-    }
-
-    pub fn read16(&mut self, addr: u32) -> u16 {
-        let a = addr & !1;
-        let lo = self.read8(a) as u16;
-        let hi = self.read8(a + 1) as u16;
-        let v = lo | (hi << 8);
-        self.open_bus = v as u32 | ((v as u32) << 16);
-        v
-    }
-
-    pub fn read32(&mut self, addr: u32) -> u32 {
-        let a = addr & !3;
-        let lo = self.read16(a) as u32;
-        let hi = self.read16(a + 2) as u32;
-        let v = lo | (hi << 16);
-        self.open_bus = v;
-        // Unaligned rotate
-        if addr & 3 != 0 {
-            let s = (addr & 3) * 8;
-            return v.rotate_right(s);
         }
-        v
+    }
+
+    fn read16_raw(&mut self, addr: u32) -> u16 {
+        let a = addr & !1;
+        self.read8_raw(a) as u16 | ((self.read8_raw(a + 1) as u16) << 8)
     }
 
     pub fn write8(&mut self, addr: u32, val: u8) {
+        self.charge(addr, 1, true);
         let a = addr;
         match a >> 24 {
             0x02 => self.ewram[(a & 0x3FFFF) as usize] = val,
@@ -301,6 +451,7 @@ impl Bus {
 
     pub fn write16(&mut self, addr: u32, val: u16) {
         let a = addr & !1;
+        self.charge(a, 2, true);
         match a >> 24 {
             0x02 => {
                 let o = (a & 0x3FFFF) as usize;
@@ -345,6 +496,7 @@ impl Bus {
 
     pub fn write32(&mut self, addr: u32, val: u32) {
         let a = addr & !3;
+        self.charge(a, 4, true);
         // FIFO special-case 32-bit pushes
         if a == 0x0400_00A0 {
             self.apu.write_fifo_a16(val as u16);
@@ -356,8 +508,52 @@ impl Bus {
             self.apu.write_fifo_b16((val >> 16) as u16);
             return;
         }
-        self.write16(a, val as u16);
-        self.write16(a + 2, (val >> 16) as u16);
+        // Use raw writes to avoid double-charging
+        self.write16_raw(a, val as u16);
+        self.write16_raw(a + 2, (val >> 16) as u16);
+    }
+
+    fn write16_raw(&mut self, addr: u32, val: u16) {
+        let a = addr & !1;
+        match a >> 24 {
+            0x02 => {
+                let o = (a & 0x3FFFF) as usize;
+                self.ewram[o] = val as u8;
+                self.ewram[o + 1] = (val >> 8) as u8;
+            }
+            0x03 => {
+                let o = (a & 0x7FFF) as usize;
+                self.iwram[o] = val as u8;
+                self.iwram[o + 1] = (val >> 8) as u8;
+            }
+            0x04 => self.io_write16(a & 0x3FF, val),
+            0x05 => {
+                let o = (a & 0x3FF) as usize;
+                self.palette[o] = val as u8;
+                self.palette[o + 1] = (val >> 8) as u8;
+            }
+            0x06 => {
+                let mut off = a & 0x1FFFF;
+                if off >= 0x18000 {
+                    off = 0x10000 + (off & 0x7FFF);
+                }
+                let o = off as usize;
+                if o + 1 < VRAM_SIZE {
+                    self.vram[o] = val as u8;
+                    self.vram[o + 1] = (val >> 8) as u8;
+                }
+            }
+            0x07 => {
+                let o = (a & 0x3FF) as usize;
+                self.oam[o] = val as u8;
+                self.oam[o + 1] = (val >> 8) as u8;
+            }
+            0x0E | 0x0F => {
+                self.sram[(a & 0xFFFF) as usize] = val as u8;
+                self.sram[((a + 1) & 0xFFFF) as usize] = (val >> 8) as u8;
+            }
+            _ => {}
+        }
     }
 
     fn io_read8(&mut self, off: u32) -> u8 {
@@ -404,8 +600,10 @@ impl Bus {
             0x10A => self.tm_ctrl[2],
             0x10C => self.tm_counter[3],
             0x10E => self.tm_ctrl[3],
+            0x120..=0x12E => self.read_io16_raw(off), // serial
             0x130 => self.keys | 0xFC00,
             0x132 => self.read_io16_raw(0x132),
+            0x134 => self.read_io16_raw(0x134), // RCNT
             0x200 => self.ie,
             0x202 => self.if_,
             0x204 => self.waitcnt,
@@ -751,6 +949,8 @@ impl Bus {
             dst &= 0x0FFF_FFFF;
         }
 
+        let saved = self.instr_cycles;
+        self.instr_cycles = 0;
         for _ in 0..count {
             if word {
                 let v = self.read32(src);
@@ -762,6 +962,8 @@ impl Bus {
             src = (src as i32).wrapping_add(src_adj * step) as u32;
             dst = (dst as i32).wrapping_add(dst_adj * step) as u32;
         }
+        self.dma_cycles = self.dma_cycles.wrapping_add(self.instr_cycles);
+        self.instr_cycles = saved;
 
         self.dma_src[ch] = src;
         if dst_mode == 3 {

@@ -2,14 +2,13 @@
 
 use crate::bus::{Bus, CYCLES_PER_SCANLINE, HBLANK_START, TOTAL_LINES, VISIBLE_LINES};
 use crate::cpu::Cpu;
-use crate::apu::SAMPLE_RATE;
+
 
 pub struct Gba {
     pub cpu: Cpu,
     pub bus: Bus,
     pub audio_out: Vec<i16>,
     pub audio_pairs: usize,
-    line_cycle: u32,
 }
 
 impl Gba {
@@ -19,7 +18,6 @@ impl Gba {
             bus: Bus::new(),
             audio_out: Vec::with_capacity(2048),
             audio_pairs: 0,
-            line_cycle: 0,
         }
     }
 
@@ -36,7 +34,6 @@ impl Gba {
         self.cpu.cpsr = crate::cpu::MODE_SYS | (1 << 7) | (1 << 6); // SYS, I, F
         self.audio_out.clear();
         self.audio_pairs = 0;
-        self.line_cycle = 0;
         self.bus.ppu.latch_affine_at_vblank_end();
     }
 
@@ -69,21 +66,24 @@ impl Gba {
                 self.bus.dma_on_vblank();
             }
 
-            // Visible: render during hdraw
+            // Run most of hdraw, then render (approx: full line with regs at end of draw)
             let hdraw = HBLANK_START;
-            self.run_cycles(hdraw);
+            // Split: run until near end of visible dots, render, finish to hblank
+            let draw_cycles = 960u32; // 240*4
+            if draw_cycles < hdraw {
+                self.run_cycles(draw_cycles);
+                self.render_line(line);
+                self.run_cycles(hdraw - draw_cycles);
+            } else {
+                self.run_cycles(hdraw);
+                self.render_line(line);
+            }
 
             // HBlank
             self.bus.ppu.set_hblank(true);
             if self.bus.ppu.dispstat_w & 0x10 != 0 {
                 self.bus.request_irq(1 << 1);
             }
-            if line < VISIBLE_LINES {
-                // Render scanline just before/at hblank
-                let ppu = &mut self.bus.ppu;
-                // need vram/palette/oam - split borrows
-            }
-            self.render_line(line);
             self.bus.dma_on_hblank();
 
             let hblank_cycles = CYCLES_PER_SCANLINE - hdraw;
@@ -141,15 +141,17 @@ impl Gba {
             }
 
             let c = self.cpu.step(&mut self.bus);
-            let c = c.max(1);
+            let dma_c = self.bus.take_dma_cycles();
+            let c = (c + dma_c).max(1);
             self.bus.tick_timers(c);
             self.bus.apu.tick(c);
             self.bus.check_fifo_dma();
+            let dma_c2 = self.bus.take_dma_cycles();
             // Propagate halt from SWI/HALTCNT
             if self.bus.halt {
                 self.cpu.halted = true;
             }
-            left -= c as i32;
+            left -= (c + dma_c2) as i32;
         }
     }
 
@@ -168,6 +170,6 @@ impl Gba {
     }
 
     pub fn audio_rate(&self) -> i32 {
-        SAMPLE_RATE
+        self.bus.apu.sample_rate_hz()
     }
 }

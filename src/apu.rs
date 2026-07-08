@@ -2,7 +2,6 @@
 //! Output: 32768 Hz stereo i16 interleaved.
 
 pub const SAMPLE_RATE: i32 = 32768;
-const CYCLES_PER_SAMPLE: u32 = 512; // 16.777MHz / 32768
 const FIFO_CAP: usize = 32;
 
 pub struct Apu {
@@ -76,6 +75,9 @@ pub struct Apu {
     // Output buffer
     pub samples: Vec<i16>,
     pub sample_count: usize, // stereo pairs pending drain
+
+    /// CPU cycles per output sample (512 → 32768 Hz, 256 → 65536 Hz, …)
+    cycles_per_sample: u32,
 }
 
 impl Apu {
@@ -136,6 +138,17 @@ impl Apu {
             sample_accum: 0,
             samples: Vec::with_capacity(4096),
             sample_count: 0,
+            cycles_per_sample: 512,
+        }
+    }
+
+    pub fn sample_rate_hz(&self) -> i32 {
+        // 16777216 / cycles_per_sample
+        match self.cycles_per_sample {
+            256 => 65536,
+            128 => 131072,
+            64 => 262144,
+            _ => 32768,
         }
     }
 
@@ -270,7 +283,16 @@ impl Apu {
                     self.ch4_enable = false;
                 }
             }
-            0x088 => self.soundbias = val & 0xC3FF,
+            0x088 => {
+                self.soundbias = val & 0xC3FF;
+                // bits 14-15: sampling rate
+                self.cycles_per_sample = match (val >> 14) & 3 {
+                    0 => 512,  // 32768 Hz
+                    1 => 256,  // 65536 Hz
+                    2 => 128,  // 131072 Hz
+                    _ => 64,   // 262144 Hz
+                };
+            }
             0x090..=0x09E => {
                 let i = ((off - 0x090) / 2) as usize;
                 let b = i * 2;
@@ -429,8 +451,9 @@ impl Apu {
         }
 
         self.sample_accum += cycles;
-        while self.sample_accum >= CYCLES_PER_SAMPLE {
-            self.sample_accum -= CYCLES_PER_SAMPLE;
+        let cps = self.cycles_per_sample.max(1);
+        while self.sample_accum >= cps {
+            self.sample_accum -= cps;
             self.emit_sample();
         }
     }
