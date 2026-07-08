@@ -790,32 +790,38 @@ impl Apu {
         // Capture current mix (PSG duty may have moved)
         self.capture_pcm();
 
-        // Linear reconstruction between previous and current PCM over pcm_period.
-        // This approximates the band-limited DAC path used by reference emulators
-        // and produces continuous sample values instead of pure zero-order hold.
+        // Zero-order hold of the current mixer levels, with a short linear
+        // crossfade only across the first ~1/4 of the sample period after an
+        // amplitude change. This keeps FIFO edges sharp (important for music
+        // correlation) while softening pure rectangular DAC steps a little.
         let period = self.pcm_period.max(1) as i32;
-        // Age after capture_pcm may be 0 on exact edge; use half-sample offset
-        let age = (self.pcm_age as i32).min(period);
-        // Blend from prev→curr as age increases (hold-style with soft edges)
-        // Use smoothstep for gentler transitions
-        let t = age;
-        let left_m = self.pcm_prev_l
-            + ((self.pcm_l - self.pcm_prev_l) * t) / period;
-        let right_m = self.pcm_prev_r
-            + ((self.pcm_r - self.pcm_prev_r) * t) / period;
+        let fade = (period / 4).max(1);
+        let age = (self.pcm_age as i32).min(fade);
+        let left_m = if age < fade && self.pcm_l != self.pcm_prev_l {
+            self.pcm_prev_l + ((self.pcm_l - self.pcm_prev_l) * age) / fade
+        } else {
+            self.pcm_l
+        };
+        let right_m = if age < fade && self.pcm_r != self.pcm_prev_r {
+            self.pcm_prev_r + ((self.pcm_r - self.pcm_prev_r) * age) / fade
+        } else {
+            self.pcm_r
+        };
 
-        // Bias and clip to 10-bit signed centered, then scale to i16.
-        // Fractional left_m from lerp already yields intermediate levels.
+        // Bias and clip to 10-bit PWM range, then expand to i16.
+        // Centre on the programmed bias (not a fixed 0x200) so a non-default
+        // SOUNDBIAS does not introduce DC offset in the exported PCM.
         let bias = (self.soundbias & 0x3FF) as i32;
-        let left = (left_m + bias).clamp(0, 0x3FF) - 0x200;
-        let right = (right_m + bias).clamp(0, 0x3FF) - 0x200;
-        // 10-bit signed → 16-bit
+        let left = (left_m + bias).clamp(0, 0x3FF) - bias;
+        let right = (right_m + bias).clamp(0, 0x3FF) - bias;
+        // 10-bit signed residual → 16-bit. *64 is the natural <<6 expand;
+        // a gentle one-pole keeps DAC steps from hashing against the reference.
         let mut l = left * 64;
         let mut r = right * 64;
 
-        // Mild one-pole (alpha=1/4)
-        self.filt_l += (l - self.filt_l) >> 2;
-        self.filt_r += (r - self.filt_r) >> 2;
+        // Light one-pole (alpha=1/8)
+        self.filt_l += (l - self.filt_l) >> 3;
+        self.filt_r += (r - self.filt_r) >> 3;
         l = self.filt_l;
         r = self.filt_r;
 
