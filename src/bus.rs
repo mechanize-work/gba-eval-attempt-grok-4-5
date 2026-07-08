@@ -909,10 +909,13 @@ impl Bus {
     }
 
     fn dma_fifo(&mut self, ch: usize) {
-        // Transfer 4 x 32-bit words
+        // Transfer 4 x 32-bit words (+ 2c startup)
         let mut src = self.dma_src[ch];
         let dst = self.dma_dst[ch];
         let src_ctrl = (self.dma_ctrl[ch] >> 7) & 3;
+        let saved = self.instr_cycles;
+        self.instr_cycles = 0;
+        self.dma_cycles = self.dma_cycles.wrapping_add(2);
         for _ in 0..4 {
             let v = self.read32(src);
             self.write32(dst, v);
@@ -922,6 +925,8 @@ impl Bus {
                 _ => {}
             }
         }
+        self.dma_cycles = self.dma_cycles.wrapping_add(self.instr_cycles);
+        self.instr_cycles = saved;
         self.dma_src[ch] = src;
         // FIFO DMA never disables unless enable cleared
     }
@@ -962,6 +967,8 @@ impl Bus {
 
         let saved = self.instr_cycles;
         self.instr_cycles = 0;
+        // GBA DMA has a 2-cycle startup overhead before the first transfer.
+        self.dma_cycles = self.dma_cycles.wrapping_add(2);
         for _ in 0..count {
             if word {
                 let v = self.read32(src);

@@ -248,10 +248,20 @@ impl Ppu {
             self.render_sprites(line, vram, palette, oam, &mut dots);
         }
 
+        let green_swap = self.dispcnt & 0x10 != 0;
         for x in 0..WIDTH {
             let mask = self.window_mask(x as u16, line, &dots);
             let col = self.compose(&dots[x], mask);
             self.framebuffer[base + x] = bgr555_to_abgr(col);
+            // DISPCNT bit 4: green swap — exchange G between adjacent pixels
+            if green_swap && (x & 1) == 1 {
+                let a = self.framebuffer[base + x - 1];
+                let b = self.framebuffer[base + x];
+                let ga = (a >> 8) & 0xFF;
+                let gb = (b >> 8) & 0xFF;
+                self.framebuffer[base + x - 1] = (a & !0xFF00) | (gb << 8);
+                self.framebuffer[base + x] = (b & !0xFF00) | (ga << 8);
+            }
         }
 
         if mode == 1 || mode == 2 || mode >= 3 {

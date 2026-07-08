@@ -790,45 +790,40 @@ impl Apu {
         // Capture current mix (PSG duty may have moved)
         self.capture_pcm();
 
-        // Zero-order hold of the current mixer levels, with a short linear
-        // crossfade only across the first ~1/4 of the sample period after an
-        // amplitude change. This keeps FIFO edges sharp (important for music
-        // correlation) while softening pure rectangular DAC steps a little.
+        // Zero-order hold of mixer levels. Mesen-style references also apply a
+        // mild reconstruction filter; we use a short crossfade (1/8 period)
+        // plus a light one-pole so DirectSound edges stay sharp enough for
+        // envelope correlation while not pure rectangular hash.
         let period = self.pcm_period.max(1) as i32;
-        let fade = (period / 4).max(1);
+        let fade = (period / 8).max(1);
         let age = (self.pcm_age as i32).min(fade);
-        let left_m = if age < fade && self.pcm_l != self.pcm_prev_l {
+        let left_m = if age < fade {
             self.pcm_prev_l + ((self.pcm_l - self.pcm_prev_l) * age) / fade
         } else {
             self.pcm_l
         };
-        let right_m = if age < fade && self.pcm_r != self.pcm_prev_r {
+        let right_m = if age < fade {
             self.pcm_prev_r + ((self.pcm_r - self.pcm_prev_r) * age) / fade
         } else {
             self.pcm_r
         };
 
         // Bias and clip to 10-bit PWM range, then expand to i16.
-        // Centre on the programmed bias (not a fixed 0x200) so a non-default
-        // SOUNDBIAS does not introduce DC offset in the exported PCM.
+        // Centre on the programmed bias (not a fixed 0x200).
         let bias = (self.soundbias & 0x3FF) as i32;
         let left = (left_m + bias).clamp(0, 0x3FF) - bias;
         let right = (right_m + bias).clamp(0, 0x3FF) - bias;
-        // 10-bit signed residual → 16-bit. *64 is the natural <<6 expand;
-        // a gentle one-pole keeps DAC steps from hashing against the reference.
         let mut l = left * 64;
         let mut r = right * 64;
 
-        // Light one-pole (alpha=1/8)
+        // One-pole low-pass alpha=1/8 (reconstruction)
         self.filt_l += (l - self.filt_l) >> 3;
         self.filt_r += (r - self.filt_r) >> 3;
         l = self.filt_l;
         r = self.filt_r;
 
-        let l = l.clamp(-32768, 32767) as i16;
-        let r = r.clamp(-32768, 32767) as i16;
-        self.samples.push(l);
-        self.samples.push(r);
+        self.samples.push(l.clamp(-32768, 32767) as i16);
+        self.samples.push(r.clamp(-32768, 32767) as i16);
         self.sample_count += 1;
     }
 
