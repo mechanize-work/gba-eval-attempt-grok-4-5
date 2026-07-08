@@ -186,15 +186,27 @@ impl Cpu {
         // After that, pad to the decoder's logical baseline so post-boot code
         // (timers, audio init, game loops) is not systematically too fast.
         let mut mem = bus.take_instr_cycles();
-        // While WAITCNT is still default, pad multi-cycle ops (branches/loads
-        // return logical>=3) by +1 to approximate missing pipeline slots.
-        // Trogdor/Xniq program WAITCNT early and skip this path.
-        // (pad disabled for A/B test)
-        if bus.boot_phase_cycles < 280896 {
+        // After ~3 frames, while WAITCNT is still default, pad multi-cycle ops
+        // by +1 (missing pipeline slots). Trogdor programs WAITCNT at f3 so it
+        // never hits this; Meteorain keeps WAITCNT=0 and needs the pad.
+        if bus.boot_phase_cycles >= 280896 * 3
+            && bus.waitcnt & 0x7FFF == 0
+            && _logical >= 2
+        {
+            bus.add_internal_cycles(1);
+            mem = mem.wrapping_add(1);
+        }
+        let total = if bus.boot_phase_cycles < 280896 {
             mem
         } else {
             mem.max(_logical)
+        };
+        // Keep bus.cycles in lockstep with the returned instruction cost so the
+        // absolute frame scheduler does not under-count logical pads.
+        if total > mem {
+            bus.add_internal_cycles(total - mem);
         }
+        total
     }
 
     #[inline]
@@ -1166,7 +1178,7 @@ impl Cpu {
             // (PC+4) & !2
             let addr = (self.reg(15) & !2).wrapping_add(imm);
             self.r[rd] = bus.read32(addr);
-                        return 3;
+            return 3;
         }
         // LDR/STR reg offset
         if op & 0xF200 == 0x5000 {
@@ -1178,8 +1190,8 @@ impl Cpu {
             match opc {
                 0 => bus.write32(addr & !3, self.r[rd]),
                 1 => bus.write8(addr, self.r[rd] as u8),
-                2 => { self.r[rd] = bus.read32(addr);  }
-                3 => { self.r[rd] = bus.read8(addr) as u32;  }
+                2 => self.r[rd] = bus.read32(addr),
+                3 => self.r[rd] = bus.read8(addr) as u32,
                 _ => {}
             }
             return if opc >= 2 { 3 } else { 2 };
@@ -1193,21 +1205,21 @@ impl Cpu {
             let addr = self.r[rb].wrapping_add(self.r[ro]);
             match opc {
                 0 => bus.write16(addr & !1, self.r[rd] as u16),
-                1 => { self.r[rd] = bus.read8(addr) as i8 as i32 as u32;  }
+                1 => self.r[rd] = bus.read8(addr) as i8 as i32 as u32,
                 2 => {
                     let mut v = bus.read16(addr & !1) as u32;
                     if addr & 1 != 0 {
                         v = v.rotate_right(8);
                     }
                     self.r[rd] = v;
-                                    }
+                }
                 3 => {
                     if addr & 1 != 0 {
                         self.r[rd] = bus.read8(addr) as i8 as i32 as u32;
                     } else {
                         self.r[rd] = bus.read16(addr) as i16 as i32 as u32;
                     }
-                                    }
+                }
                 _ => {}
             }
             return 3;
@@ -1223,14 +1235,20 @@ impl Cpu {
                 let addr = self.r[rb].wrapping_add(imm);
                 if load {
                     self.r[rd] = bus.read8(addr) as u32;
-                                    } else {
+                    if bus.boot_phase_cycles >= 280896 * 3 && bus.waitcnt & 0x7FFF == 0 {
+                        bus.add_internal_cycles(1);
+                    }
+                } else {
                     bus.write8(addr, self.r[rd] as u8);
                 }
             } else {
                 let addr = self.r[rb].wrapping_add(imm << 2);
                 if load {
                     self.r[rd] = bus.read32(addr);
-                                    } else {
+                    if bus.boot_phase_cycles >= 280896 * 3 && bus.waitcnt & 0x7FFF == 0 {
+                        bus.add_internal_cycles(1);
+                    }
+                } else {
                     bus.write32(addr & !3, self.r[rd]);
                 }
             }

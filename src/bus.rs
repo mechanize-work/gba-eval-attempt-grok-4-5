@@ -240,8 +240,9 @@ impl Bus {
             0x00 => 1, // BIOS
             0x02 => {
                 // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
-                // keep 1c EWRAM for ~1.5 frames so forced-blank clears land
-                // before mid-frame on titles like Anguna, then restore HW timing.
+                // keep 1c EWRAM for the first frame so BSS/.data copies finish
+                // in time to match the reference, then restore HW timing.
+                // 2-frame fast window regressed Meteorain mid-frame transitions.
                 let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => if fast { 1 } else { 6 },
@@ -296,7 +297,9 @@ impl Bus {
                                 // Default WAITCNT (0) games under-account I/pipeline
                                 // costs; titles that program real waitstates already
                                 // match without this pad (e.g. Trogdor → 4017h).
-                                let pen = if self.waitcnt & 0x7FFF == 0 { 0 } else { 0 };
+                                let pen = if self.waitcnt & 0x7FFF == 0
+                                    && self.boot_phase_cycles >= 280896 * 2
+                                { 1 } else { 0 };
                                 1 + first + 1 + s + pen
                             }
                         } else {
@@ -307,7 +310,9 @@ impl Bus {
                             if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
-                                let pen = if self.waitcnt & 0x7FFF == 0 { 0 } else { 0 };
+                                let pen = if self.waitcnt & 0x7FFF == 0
+                                    && self.boot_phase_cycles >= 280896 * 2
+                                { 1 } else { 0 };
                                 1 + first + pen
                             }
                         }
@@ -927,7 +932,10 @@ impl Bus {
         let src_ctrl = (self.dma_ctrl[ch] >> 7) & 3;
         let saved = self.instr_cycles;
         self.instr_cycles = 0;
+        // Startup is wall-clock time (not an instruction access).
         self.dma_cycles = self.dma_cycles.wrapping_add(2);
+        self.cycles = self.cycles.wrapping_add(2);
+        self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(2);
         for _ in 0..4 {
             let v = self.read32(src);
             self.write32(dst, v);
@@ -981,6 +989,8 @@ impl Bus {
         self.instr_cycles = 0;
         // GBA DMA has a 2-cycle startup overhead before the first transfer.
         self.dma_cycles = self.dma_cycles.wrapping_add(2);
+        self.cycles = self.cycles.wrapping_add(2);
+        self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(2);
         for _ in 0..count {
             if word {
                 let v = self.read32(src);

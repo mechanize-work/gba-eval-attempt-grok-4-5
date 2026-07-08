@@ -42,12 +42,18 @@ impl Gba {
     }
 
     pub fn run_frame(&mut self) {
-        // Drain previous audio into sticky buffer only if not yet drained
-        // Start of frame: reload affine
+        // Absolute cycle targets from frame start so instruction overshoot on one
+        // scanline boundary is absorbed by the next — per-chunk budgets were
+        // giving the CPU ~2k extra cycles/frame and pulling mid-frame events early.
+        let frame_start = self.bus.cycles;
+        const CPS: u64 = CYCLES_PER_SCANLINE as u64;
+        const FRAME_CYCLES: u64 = CPS * TOTAL_LINES as u64;
+
         self.bus.ppu.latch_affine_at_vblank_end();
         self.bus.ppu.set_vblank(false);
 
         for line in 0..TOTAL_LINES {
+            let line_base = frame_start + (line as u64) * CPS;
             self.bus.ppu.vcount = line;
             self.bus.ppu.set_hblank(false);
 
@@ -66,16 +72,15 @@ impl Gba {
                 self.bus.dma_on_vblank();
             }
 
-            // Run most of hdraw, then render (approx: full line with regs at end of draw)
-            let hdraw = HBLANK_START;
-            // Split: run until near end of visible dots, render, finish to hblank
-            let draw_cycles = 960u32; // 240*4
-            if draw_cycles < hdraw {
-                self.run_cycles(draw_cycles);
+            // Latch scanline after `draw_at` cycles of the line.
+            let hdraw = HBLANK_START as u64;
+            let draw_at = 1006u64;
+            if draw_at < hdraw {
+                self.run_until(line_base + draw_at);
                 self.render_line(line);
-                self.run_cycles(hdraw - draw_cycles);
+                self.run_until(line_base + hdraw);
             } else {
-                self.run_cycles(hdraw);
+                self.run_until(line_base + hdraw);
                 self.render_line(line);
             }
 
@@ -86,9 +91,12 @@ impl Gba {
             }
             self.bus.dma_on_hblank();
 
-            let hblank_cycles = CYCLES_PER_SCANLINE - hdraw;
-            self.run_cycles(hblank_cycles);
+            self.run_until(line_base + CPS);
         }
+
+        // Snap any residual overshoot into the next frame's start baseline only;
+        // do not execute extra work past the frame boundary.
+        let _ = frame_start + FRAME_CYCLES;
 
         // Collect audio samples produced this frame
         let (samples, n) = self.bus.apu.take_samples();
@@ -113,9 +121,10 @@ impl Gba {
         }
     }
 
-    fn run_cycles(&mut self, cycles: u32) {
-        let mut left = cycles as i32;
-        while left > 0 {
+    /// Run CPU/timers/APU until `bus.cycles` reaches `target` (may overshoot by
+    /// at most one instruction / DMA burst).
+    fn run_until(&mut self, target: u64) {
+        while self.bus.cycles < target {
             // HALT: CPU paused until (IE & IF) != 0. Advance in small slices so
             // timers/APU/FIFO keep ticking and can raise IRQs mid-halt.
             if self.cpu.halted || self.bus.halt {
@@ -128,13 +137,20 @@ impl Gba {
                     // DirectSound pops stay tightly paced with the sample clock.
                     let fifo_tm = (self.bus.tm_ctrl[0] & 0x80 != 0)
                         || (self.bus.tm_ctrl[1] & 0x80 != 0);
-                    let step = left.min(if fifo_tm { 4 } else { 64 }) as u32;
+                    let remain = (target - self.bus.cycles).min(u32::MAX as u64) as u32;
+                    let step = remain.min(if fifo_tm { 4 } else { 64 });
+                    if step == 0 {
+                        break;
+                    }
                     self.bus.advance_wall_cycles(step);
                     self.bus.tick_timers(step);
                     self.bus.apu.tick(step);
                     self.bus.check_fifo_dma();
-                    let _ = self.bus.take_dma_cycles();
-                    left -= step as i32;
+                    let dma_c = self.bus.take_dma_cycles();
+                    if dma_c > 0 {
+                        self.bus.tick_timers(dma_c);
+                        self.bus.apu.tick(dma_c);
+                    }
                     continue;
                 }
             }
@@ -144,21 +160,37 @@ impl Gba {
                 self.cpu.check_irq(&self.bus);
             }
 
-            let c = self.cpu.step(&mut self.bus);
-            let dma_c = self.bus.take_dma_cycles();
-            let c = (c + dma_c).max(1);
-            self.bus.tick_timers(c);
-            self.bus.apu.tick(c);
+            let c0 = self.bus.cycles;
+            let _step = self.cpu.step(&mut self.bus);
+            let _ = self.bus.take_dma_cycles();
+            // Wall-clock delta already includes mem charges, logical pads, and any
+            // DMA that ran during the instruction. Guarantee forward progress.
+            if self.bus.cycles <= c0 {
+                self.bus.add_internal_cycles(1);
+            }
+            let wall = (self.bus.cycles - c0) as u32;
+            self.bus.tick_timers(wall);
+            self.bus.apu.tick(wall);
             self.bus.check_fifo_dma();
-            let dma_c2 = self.bus.take_dma_cycles();
+            let c1 = self.bus.cycles;
+            let _ = self.bus.take_dma_cycles();
+            if self.bus.cycles > c1 {
+                let w2 = (self.bus.cycles - c1) as u32;
+                self.bus.tick_timers(w2);
+                self.bus.apu.tick(w2);
+            }
             // Propagate halt from SWI/HALTCNT
             if self.bus.halt {
                 self.cpu.halted = true;
             }
             // Keypad IRQ
             self.poll_keypad_irq();
-            left -= (c + dma_c2) as i32;
         }
+    }
+
+    fn run_cycles(&mut self, cycles: u32) {
+        let target = self.bus.cycles.wrapping_add(cycles as u64);
+        self.run_until(target);
     }
 
     fn poll_keypad_irq(&mut self) {

@@ -818,9 +818,15 @@ impl Apu {
         let mut l = left * 64;
         let mut r = right * 64;
 
-        // One-pole low-pass alpha=1/8 (reconstruction)
-        self.filt_l += (l - self.filt_l) >> 3;
-        self.filt_r += (r - self.filt_r) >> 3;
+        // One-pole low-pass alpha=1/8 (reconstruction). Snap on the first
+        // sample so a cold filter doesn't produce a single full-scale glitch.
+        if self.sample_count == 0 && self.filt_l == 0 && self.filt_r == 0 && (l != 0 || r != 0) {
+            self.filt_l = l;
+            self.filt_r = r;
+        } else {
+            self.filt_l += (l - self.filt_l) >> 3;
+            self.filt_r += (r - self.filt_r) >> 3;
+        }
         l = self.filt_l;
         r = self.filt_r;
 
