@@ -1,0 +1,893 @@
+//! GBA memory bus, I/O registers, DMA, timers, and interrupt wiring.
+
+use crate::apu::Apu;
+use crate::ppu::Ppu;
+
+pub const BIOS_SIZE: usize = 0x4000;
+pub const EWRAM_SIZE: usize = 0x40000;
+pub const IWRAM_SIZE: usize = 0x8000;
+pub const PALETTE_SIZE: usize = 0x400;
+pub const VRAM_SIZE: usize = 0x18000;
+pub const OAM_SIZE: usize = 0x400;
+pub const ROM_MAX: usize = 0x2000000;
+pub const SRAM_SIZE: usize = 0x10000;
+
+pub const CYCLES_PER_SCANLINE: u32 = 1232;
+/// HBlank flag rises at cycle 1006; drawing is 960 dots × 4c.
+pub const HBLANK_START: u32 = 1006;
+pub const VISIBLE_LINES: u16 = 160;
+pub const TOTAL_LINES: u16 = 228;
+pub const CYCLES_PER_FRAME: u32 = CYCLES_PER_SCANLINE * TOTAL_LINES as u32;
+
+// Approximate wait-state cycles (non-seq / seq) for ROM region under default WAITCNT.
+// Used to scale instruction timing so BIOS boot aligns better with the reference.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaTiming {
+    Immediate,
+    VBlank,
+    HBlank,
+    Special,
+}
+
+pub struct Bus {
+    pub bios: Vec<u8>,
+    pub ewram: Vec<u8>,
+    pub iwram: Vec<u8>,
+    pub io: Vec<u8>,
+    pub palette: Vec<u8>,
+    pub vram: Vec<u8>,
+    pub oam: Vec<u8>,
+    pub rom: Vec<u8>,
+    pub sram: Vec<u8>,
+    pub rom_len: usize,
+
+    pub ppu: Ppu,
+    pub apu: Apu,
+
+    pub keys: u16, // active-low as hardware (0=pressed)
+    pub postflg: u8,
+    pub halt: bool,
+    pub stop: bool,
+
+    pub ie: u16,
+    pub if_: u16,
+    pub ime: bool,
+
+    // Timers
+    pub tm_reload: [u16; 4],
+    pub tm_counter: [u16; 4],
+    pub tm_ctrl: [u16; 4],
+    pub tm_sub: [u32; 4],
+
+    // DMA internal latches
+    pub dma_sad: [u32; 4],
+    pub dma_dad: [u32; 4],
+    pub dma_cnt: [u16; 4],
+    pub dma_ctrl: [u16; 4],
+    pub dma_src: [u32; 4],
+    pub dma_dst: [u32; 4],
+    pub dma_count: [u32; 4],
+    pub dma_active: [bool; 4],
+
+    pub waitcnt: u16,
+    pub last_bios_read: u32,
+
+    // open bus
+    pub open_bus: u32,
+
+    // cycle counter within frame (optional accounting)
+    pub cycles: u64,
+}
+
+impl Bus {
+    pub fn new() -> Self {
+        let mut bios = vec![0u8; BIOS_SIZE];
+        let stub = include_bytes!("../spec/gba_bios_stub.bin");
+        bios[..stub.len().min(BIOS_SIZE)].copy_from_slice(&stub[..stub.len().min(BIOS_SIZE)]);
+
+        Self {
+            bios,
+            ewram: vec![0; EWRAM_SIZE],
+            iwram: vec![0; IWRAM_SIZE],
+            io: vec![0; 0x400],
+            palette: vec![0; PALETTE_SIZE],
+            vram: vec![0; VRAM_SIZE],
+            oam: vec![0; OAM_SIZE],
+            rom: vec![0; ROM_MAX],
+            sram: vec![0xFF; SRAM_SIZE],
+            rom_len: 0,
+            ppu: Ppu::new(),
+            apu: Apu::new(),
+            keys: 0x3FF,
+            postflg: 0,
+            halt: false,
+            stop: false,
+            ie: 0,
+            if_: 0,
+            ime: false,
+            tm_reload: [0; 4],
+            tm_counter: [0; 4],
+            tm_ctrl: [0; 4],
+            tm_sub: [0; 4],
+            dma_sad: [0; 4],
+            dma_dad: [0; 4],
+            dma_cnt: [0; 4],
+            dma_ctrl: [0; 4],
+            dma_src: [0; 4],
+            dma_dst: [0; 4],
+            dma_count: [0; 4],
+            dma_active: [false; 4],
+            waitcnt: 0,
+            last_bios_read: 0,
+            open_bus: 0,
+            cycles: 0,
+        }
+    }
+
+    pub fn load_rom(&mut self, data: &[u8]) {
+        self.rom_len = data.len().min(ROM_MAX);
+        self.rom[..self.rom_len].copy_from_slice(&data[..self.rom_len]);
+        if self.rom_len < ROM_MAX {
+            // Mirror / zero fill remainder
+            for i in self.rom_len..ROM_MAX {
+                self.rom[i] = 0;
+            }
+        }
+    }
+
+    pub fn soft_reset_io(&mut self) {
+        self.io.fill(0);
+        self.palette.fill(0);
+        self.vram.fill(0);
+        self.oam.fill(0);
+        self.ewram.fill(0);
+        self.iwram.fill(0);
+        self.sram.fill(0xFF);
+        self.keys = 0x3FF;
+        self.postflg = 0;
+        self.halt = false;
+        self.stop = false;
+        self.ie = 0;
+        self.if_ = 0;
+        self.ime = false;
+        self.tm_reload = [0; 4];
+        self.tm_counter = [0; 4];
+        self.tm_ctrl = [0; 4];
+        self.tm_sub = [0; 4];
+        self.dma_sad = [0; 4];
+        self.dma_dad = [0; 4];
+        self.dma_cnt = [0; 4];
+        self.dma_ctrl = [0; 4];
+        self.dma_src = [0; 4];
+        self.dma_dst = [0; 4];
+        self.dma_count = [0; 4];
+        self.dma_active = [false; 4];
+        self.waitcnt = 0;
+        self.last_bios_read = 0;
+        self.open_bus = 0;
+        self.cycles = 0;
+        self.ppu.reset();
+        self.apu.reset();
+        // Default SOUNDBIAS
+        self.io_write16(0x088, 0x200);
+    }
+
+    pub fn request_irq(&mut self, bit: u16) {
+        self.if_ |= bit;
+        self.write_io16_raw(0x202, self.if_);
+    }
+
+    pub fn irq_pending(&self) -> bool {
+        self.ime && (self.ie & self.if_) != 0
+    }
+
+    fn write_io16_raw(&mut self, off: u32, val: u16) {
+        let o = off as usize;
+        if o + 1 < self.io.len() {
+            self.io[o] = val as u8;
+            self.io[o + 1] = (val >> 8) as u8;
+        }
+    }
+
+    fn read_io16_raw(&self, off: u32) -> u16 {
+        let o = off as usize;
+        if o + 1 < self.io.len() {
+            self.io[o] as u16 | ((self.io[o + 1] as u16) << 8)
+        } else {
+            0
+        }
+    }
+
+    pub fn read8(&mut self, addr: u32) -> u8 {
+        let a = addr;
+        let v = match a >> 24 {
+            0x00 => {
+                if a < 0x4000 {
+                    self.bios[a as usize]
+                } else {
+                    (self.open_bus >> ((a & 3) * 8)) as u8
+                }
+            }
+            0x02 => self.ewram[(a & 0x3FFFF) as usize],
+            0x03 => self.iwram[(a & 0x7FFF) as usize],
+            0x04 => self.io_read8(a & 0x3FF),
+            0x05 => self.palette[(a & 0x3FF) as usize],
+            0x06 => {
+                let mut off = a & 0x1FFFF;
+                if off >= 0x18000 {
+                    off = 0x10000 + (off & 0x7FFF);
+                }
+                self.vram[off as usize]
+            }
+            0x07 => self.oam[(a & 0x3FF) as usize],
+            0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D => {
+                let off = (a & 0x1FFFFFF) as usize;
+                if off < self.rom_len {
+                    self.rom[off]
+                } else if off < ROM_MAX {
+                    self.rom[off]
+                } else {
+                    (self.open_bus >> ((a & 3) * 8)) as u8
+                }
+            }
+            0x0E | 0x0F => self.sram[(a & 0xFFFF) as usize],
+            _ => (self.open_bus >> ((a & 3) * 8)) as u8,
+        };
+        v
+    }
+
+    pub fn read16(&mut self, addr: u32) -> u16 {
+        let a = addr & !1;
+        let lo = self.read8(a) as u16;
+        let hi = self.read8(a + 1) as u16;
+        let v = lo | (hi << 8);
+        self.open_bus = v as u32 | ((v as u32) << 16);
+        v
+    }
+
+    pub fn read32(&mut self, addr: u32) -> u32 {
+        let a = addr & !3;
+        let lo = self.read16(a) as u32;
+        let hi = self.read16(a + 2) as u32;
+        let v = lo | (hi << 16);
+        self.open_bus = v;
+        // Unaligned rotate
+        if addr & 3 != 0 {
+            let s = (addr & 3) * 8;
+            return v.rotate_right(s);
+        }
+        v
+    }
+
+    pub fn write8(&mut self, addr: u32, val: u8) {
+        let a = addr;
+        match a >> 24 {
+            0x02 => self.ewram[(a & 0x3FFFF) as usize] = val,
+            0x03 => self.iwram[(a & 0x7FFF) as usize] = val,
+            0x04 => self.io_write8(a & 0x3FF, val),
+            0x05 => {
+                // 8-bit writes to palette duplicate to both bytes of halfword
+                let off = (a & 0x3FE) as usize;
+                self.palette[off] = val;
+                self.palette[off | 1] = val;
+            }
+            0x06 => {
+                let mut off = a & 0x1FFFF;
+                if off >= 0x18000 {
+                    off = 0x10000 + (off & 0x7FFF);
+                }
+                // 8-bit VRAM writes only work for BG data region; ignore OBJ
+                // For simplicity, allow all and duplicate like palette for upper
+                if off < 0x10000 || (self.ppu.dispcnt & 7) >= 3 {
+                    let o = (off & !1) as usize;
+                    if o < VRAM_SIZE {
+                        self.vram[o] = val;
+                        if o + 1 < VRAM_SIZE {
+                            self.vram[o + 1] = val;
+                        }
+                    }
+                }
+            }
+            0x07 => {
+                // OAM 8-bit write ignored
+            }
+            0x0E | 0x0F => {
+                self.sram[(a & 0xFFFF) as usize] = val;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn write16(&mut self, addr: u32, val: u16) {
+        let a = addr & !1;
+        match a >> 24 {
+            0x02 => {
+                let o = (a & 0x3FFFF) as usize;
+                self.ewram[o] = val as u8;
+                self.ewram[o + 1] = (val >> 8) as u8;
+            }
+            0x03 => {
+                let o = (a & 0x7FFF) as usize;
+                self.iwram[o] = val as u8;
+                self.iwram[o + 1] = (val >> 8) as u8;
+            }
+            0x04 => self.io_write16(a & 0x3FF, val),
+            0x05 => {
+                let o = (a & 0x3FF) as usize;
+                self.palette[o] = val as u8;
+                self.palette[o + 1] = (val >> 8) as u8;
+            }
+            0x06 => {
+                let mut off = a & 0x1FFFF;
+                if off >= 0x18000 {
+                    off = 0x10000 + (off & 0x7FFF);
+                }
+                let o = off as usize;
+                if o + 1 < VRAM_SIZE {
+                    self.vram[o] = val as u8;
+                    self.vram[o + 1] = (val >> 8) as u8;
+                }
+            }
+            0x07 => {
+                let o = (a & 0x3FF) as usize;
+                self.oam[o] = val as u8;
+                self.oam[o + 1] = (val >> 8) as u8;
+            }
+            0x0E | 0x0F => {
+                // SRAM is 8-bit only; write same byte to both (common behavior)
+                self.sram[(a & 0xFFFF) as usize] = val as u8;
+                self.sram[((a + 1) & 0xFFFF) as usize] = (val >> 8) as u8;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn write32(&mut self, addr: u32, val: u32) {
+        let a = addr & !3;
+        // FIFO special-case 32-bit pushes
+        if a == 0x0400_00A0 {
+            self.apu.write_fifo_a16(val as u16);
+            self.apu.write_fifo_a16((val >> 16) as u16);
+            return;
+        }
+        if a == 0x0400_00A4 {
+            self.apu.write_fifo_b16(val as u16);
+            self.apu.write_fifo_b16((val >> 16) as u16);
+            return;
+        }
+        self.write16(a, val as u16);
+        self.write16(a + 2, (val >> 16) as u16);
+    }
+
+    fn io_read8(&mut self, off: u32) -> u8 {
+        let v = self.io_read16(off & !1);
+        if off & 1 != 0 {
+            (v >> 8) as u8
+        } else {
+            v as u8
+        }
+    }
+
+    fn io_read16(&mut self, off: u32) -> u16 {
+        match off {
+            0x000 => self.ppu.dispcnt,
+            0x002 => self.read_io16_raw(0x002), // green swap
+            0x004 => self.ppu.dispstat(),
+            0x006 => self.ppu.vcount,
+            0x008 => self.ppu.bgcnt[0],
+            0x00A => self.ppu.bgcnt[1],
+            0x00C => self.ppu.bgcnt[2],
+            0x00E => self.ppu.bgcnt[3],
+            0x048 => self.ppu.winin,
+            0x04A => self.ppu.winout,
+            0x050 => self.ppu.bldcnt,
+            0x052 => self.ppu.bldalpha,
+            // Sound
+            0x060..=0x0A6 => self.apu.read16(off),
+            0x0B0..=0x0DE => {
+                // DMA registers
+                match off {
+                    0x0B8 | 0x0C4 | 0x0D0 | 0x0DC => 0, // CNT_L write-only
+                    0x0BA => self.dma_ctrl[0],
+                    0x0C6 => self.dma_ctrl[1],
+                    0x0D2 => self.dma_ctrl[2],
+                    0x0DE => self.dma_ctrl[3],
+                    _ => self.read_io16_raw(off),
+                }
+            }
+            0x100 => self.tm_counter[0],
+            0x102 => self.tm_ctrl[0],
+            0x104 => self.tm_counter[1],
+            0x106 => self.tm_ctrl[1],
+            0x108 => self.tm_counter[2],
+            0x10A => self.tm_ctrl[2],
+            0x10C => self.tm_counter[3],
+            0x10E => self.tm_ctrl[3],
+            0x130 => self.keys | 0xFC00,
+            0x132 => self.read_io16_raw(0x132),
+            0x200 => self.ie,
+            0x202 => self.if_,
+            0x204 => self.waitcnt,
+            0x208 => self.ime as u16,
+            0x300 => self.postflg as u16,
+            0x301 => 0,
+            _ => self.read_io16_raw(off),
+        }
+    }
+
+    fn io_write8(&mut self, off: u32, val: u8) {
+        match off {
+            0x301 => {
+                // HALTCNT
+                if val == 0x00 {
+                    self.halt = true;
+                } else if val == 0x80 {
+                    self.stop = true;
+                }
+            }
+            0x300 => self.postflg = val,
+            // Sound FIFO 8-bit
+            0x0A0..=0x0A7 => self.apu.write8(off, val),
+            _ => {
+                let shift = (off & 1) * 8;
+                let cur = self.io_read16(off & !1);
+                let mask = 0xFFu16 << shift;
+                let nv = (cur & !mask) | ((val as u16) << shift);
+                self.io_write16(off & !1, nv);
+            }
+        }
+    }
+
+    fn io_write16(&mut self, off: u32, val: u16) {
+        match off {
+            0x000 => {
+                self.ppu.dispcnt = val;
+                self.write_io16_raw(0x000, val);
+            }
+            0x002 => self.write_io16_raw(0x002, val),
+            0x004 => {
+                self.ppu.write_dispstat(val);
+                self.write_io16_raw(0x004, val);
+            }
+            0x008 => {
+                self.ppu.bgcnt[0] = val;
+                self.write_io16_raw(0x008, val);
+            }
+            0x00A => {
+                self.ppu.bgcnt[1] = val;
+                self.write_io16_raw(0x00A, val);
+            }
+            0x00C => {
+                self.ppu.bgcnt[2] = val;
+                self.write_io16_raw(0x00C, val);
+            }
+            0x00E => {
+                self.ppu.bgcnt[3] = val;
+                self.write_io16_raw(0x00E, val);
+            }
+            0x010 => self.ppu.bghofs[0] = val & 0x1FF,
+            0x012 => self.ppu.bgvofs[0] = val & 0x1FF,
+            0x014 => self.ppu.bghofs[1] = val & 0x1FF,
+            0x016 => self.ppu.bgvofs[1] = val & 0x1FF,
+            0x018 => self.ppu.bghofs[2] = val & 0x1FF,
+            0x01A => self.ppu.bgvofs[2] = val & 0x1FF,
+            0x01C => self.ppu.bghofs[3] = val & 0x1FF,
+            0x01E => self.ppu.bgvofs[3] = val & 0x1FF,
+            0x020 => self.ppu.bg_pa[0] = val as i16,
+            0x022 => self.ppu.bg_pb[0] = val as i16,
+            0x024 => self.ppu.bg_pc[0] = val as i16,
+            0x026 => self.ppu.bg_pd[0] = val as i16,
+            0x028 => {
+                self.ppu.bg_x[0] = (self.ppu.bg_x[0] & !0xFFFF) | (val as u32);
+                self.ppu.bg_x_latch[0] = self.sign_ext_28(self.ppu.bg_x[0]);
+            }
+            0x02A => {
+                self.ppu.bg_x[0] = (self.ppu.bg_x[0] & 0xFFFF) | ((val as u32) << 16);
+                self.ppu.bg_x_latch[0] = self.sign_ext_28(self.ppu.bg_x[0]);
+            }
+            0x02C => {
+                self.ppu.bg_y[0] = (self.ppu.bg_y[0] & !0xFFFF) | (val as u32);
+                self.ppu.bg_y_latch[0] = self.sign_ext_28(self.ppu.bg_y[0]);
+            }
+            0x02E => {
+                self.ppu.bg_y[0] = (self.ppu.bg_y[0] & 0xFFFF) | ((val as u32) << 16);
+                self.ppu.bg_y_latch[0] = self.sign_ext_28(self.ppu.bg_y[0]);
+            }
+            0x030 => self.ppu.bg_pa[1] = val as i16,
+            0x032 => self.ppu.bg_pb[1] = val as i16,
+            0x034 => self.ppu.bg_pc[1] = val as i16,
+            0x036 => self.ppu.bg_pd[1] = val as i16,
+            0x038 => {
+                self.ppu.bg_x[1] = (self.ppu.bg_x[1] & !0xFFFF) | (val as u32);
+                self.ppu.bg_x_latch[1] = self.sign_ext_28(self.ppu.bg_x[1]);
+            }
+            0x03A => {
+                self.ppu.bg_x[1] = (self.ppu.bg_x[1] & 0xFFFF) | ((val as u32) << 16);
+                self.ppu.bg_x_latch[1] = self.sign_ext_28(self.ppu.bg_x[1]);
+            }
+            0x03C => {
+                self.ppu.bg_y[1] = (self.ppu.bg_y[1] & !0xFFFF) | (val as u32);
+                self.ppu.bg_y_latch[1] = self.sign_ext_28(self.ppu.bg_y[1]);
+            }
+            0x03E => {
+                self.ppu.bg_y[1] = (self.ppu.bg_y[1] & 0xFFFF) | ((val as u32) << 16);
+                self.ppu.bg_y_latch[1] = self.sign_ext_28(self.ppu.bg_y[1]);
+            }
+            0x040 => self.ppu.winh[0] = val,
+            0x042 => self.ppu.winh[1] = val,
+            0x044 => self.ppu.winv[0] = val,
+            0x046 => self.ppu.winv[1] = val,
+            0x048 => {
+                self.ppu.winin = val;
+                self.write_io16_raw(0x048, val);
+            }
+            0x04A => {
+                self.ppu.winout = val;
+                self.write_io16_raw(0x04A, val);
+            }
+            0x04C => self.ppu.mosaic = val,
+            0x050 => {
+                self.ppu.bldcnt = val;
+                self.write_io16_raw(0x050, val);
+            }
+            0x052 => {
+                self.ppu.bldalpha = val;
+                self.write_io16_raw(0x052, val);
+            }
+            0x054 => self.ppu.bldy = val,
+            0x060..=0x09E => {
+                self.apu.write16(off, val);
+                self.write_io16_raw(off, val);
+            }
+            0x0A0 | 0x0A2 => self.apu.write_fifo_a16(val),
+            0x0A4 | 0x0A6 => self.apu.write_fifo_b16(val),
+            // DMA SAD/DAD/CNT
+            0x0B0 => self.dma_sad[0] = (self.dma_sad[0] & !0xFFFF) | val as u32,
+            0x0B2 => self.dma_sad[0] = (self.dma_sad[0] & 0xFFFF) | ((val as u32) << 16),
+            0x0B4 => self.dma_dad[0] = (self.dma_dad[0] & !0xFFFF) | val as u32,
+            0x0B6 => self.dma_dad[0] = (self.dma_dad[0] & 0xFFFF) | ((val as u32) << 16),
+            0x0B8 => self.dma_cnt[0] = val,
+            0x0BA => self.dma_write_ctrl(0, val),
+            0x0BC => self.dma_sad[1] = (self.dma_sad[1] & !0xFFFF) | val as u32,
+            0x0BE => self.dma_sad[1] = (self.dma_sad[1] & 0xFFFF) | ((val as u32) << 16),
+            0x0C0 => self.dma_dad[1] = (self.dma_dad[1] & !0xFFFF) | val as u32,
+            0x0C2 => self.dma_dad[1] = (self.dma_dad[1] & 0xFFFF) | ((val as u32) << 16),
+            0x0C4 => self.dma_cnt[1] = val,
+            0x0C6 => self.dma_write_ctrl(1, val),
+            0x0C8 => self.dma_sad[2] = (self.dma_sad[2] & !0xFFFF) | val as u32,
+            0x0CA => self.dma_sad[2] = (self.dma_sad[2] & 0xFFFF) | ((val as u32) << 16),
+            0x0CC => self.dma_dad[2] = (self.dma_dad[2] & !0xFFFF) | val as u32,
+            0x0CE => self.dma_dad[2] = (self.dma_dad[2] & 0xFFFF) | ((val as u32) << 16),
+            0x0D0 => self.dma_cnt[2] = val,
+            0x0D2 => self.dma_write_ctrl(2, val),
+            0x0D4 => self.dma_sad[3] = (self.dma_sad[3] & !0xFFFF) | val as u32,
+            0x0D6 => self.dma_sad[3] = (self.dma_sad[3] & 0xFFFF) | ((val as u32) << 16),
+            0x0D8 => self.dma_dad[3] = (self.dma_dad[3] & !0xFFFF) | val as u32,
+            0x0DA => self.dma_dad[3] = (self.dma_dad[3] & 0xFFFF) | ((val as u32) << 16),
+            0x0DC => self.dma_cnt[3] = val,
+            0x0DE => self.dma_write_ctrl(3, val),
+            // Timers
+            0x100 => self.tm_reload[0] = val,
+            0x102 => self.timer_write_ctrl(0, val),
+            0x104 => self.tm_reload[1] = val,
+            0x106 => self.timer_write_ctrl(1, val),
+            0x108 => self.tm_reload[2] = val,
+            0x10A => self.timer_write_ctrl(2, val),
+            0x10C => self.tm_reload[3] = val,
+            0x10E => self.timer_write_ctrl(3, val),
+            0x130 => {} // KEYINPUT read-only
+            0x132 => self.write_io16_raw(0x132, val),
+            0x200 => {
+                self.ie = val;
+                self.write_io16_raw(0x200, val);
+            }
+            0x202 => {
+                self.if_ &= !val;
+                self.write_io16_raw(0x202, self.if_);
+            }
+            0x204 => {
+                self.waitcnt = val;
+                self.write_io16_raw(0x204, val);
+            }
+            0x208 => {
+                self.ime = (val & 1) != 0;
+                self.write_io16_raw(0x208, val & 1);
+            }
+            0x300 => self.postflg = val as u8,
+            _ => self.write_io16_raw(off, val),
+        }
+    }
+
+    fn sign_ext_28(&self, v: u32) -> i32 {
+        let v = v & 0x0FFF_FFFF;
+        if v & 0x0800_0000 != 0 {
+            (v | 0xF000_0000) as i32
+        } else {
+            v as i32
+        }
+    }
+
+    fn timer_write_ctrl(&mut self, i: usize, val: u16) {
+        let old = self.tm_ctrl[i];
+        let was_on = (old & 0x80) != 0;
+        let now_on = (val & 0x80) != 0;
+        if !was_on && now_on {
+            self.tm_counter[i] = self.tm_reload[i];
+            self.tm_sub[i] = 0;
+        }
+        self.tm_ctrl[i] = val;
+        self.write_io16_raw(0x100 + (i as u32) * 4 + 2, val);
+    }
+
+    fn dma_write_ctrl(&mut self, ch: usize, val: u16) {
+        let old = self.dma_ctrl[ch];
+        let was = (old & 0x8000) != 0;
+        let now = (val & 0x8000) != 0;
+        self.dma_ctrl[ch] = val;
+        self.write_io16_raw(0xBA + (ch as u32) * 12, val);
+        if !was && now {
+            // Latch addresses
+            self.dma_src[ch] = self.dma_sad[ch];
+            self.dma_dst[ch] = self.dma_dad[ch];
+            let mut count = self.dma_cnt[ch] as u32;
+            if count == 0 {
+                count = if ch == 3 { 0x10000 } else { 0x4000 };
+            }
+            self.dma_count[ch] = count;
+            let timing = (val >> 12) & 3;
+            if timing == 0 {
+                self.dma_run(ch);
+            }
+        }
+        if was && !now {
+            self.dma_active[ch] = false;
+        }
+    }
+
+    pub fn dma_on_vblank(&mut self) {
+        for ch in 0..4 {
+            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 1 {
+                self.dma_run(ch);
+            }
+        }
+    }
+
+    pub fn dma_on_hblank(&mut self) {
+        for ch in 0..4 {
+            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 2 {
+                // HBlank DMA only during visible lines
+                if self.ppu.vcount < VISIBLE_LINES {
+                    self.dma_run(ch);
+                }
+            }
+        }
+    }
+
+    pub fn dma_on_fifo_a(&mut self) {
+        for ch in 1..=2 {
+            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
+                // Sound FIFO special: always 4 words of 32-bit to FIFO A if dest matches
+                let dad = self.dma_dst[ch] & 0x0FFF_FFFF;
+                if dad == 0x0400_00A0 || dad == 0x0400_00A4 {
+                    self.dma_fifo(ch);
+                }
+            }
+        }
+    }
+
+    pub fn dma_on_fifo_b(&mut self) {
+        for ch in 1..=2 {
+            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
+                let dad = self.dma_dst[ch] & 0x0FFF_FFFF;
+                if dad == 0x0400_00A0 || dad == 0x0400_00A4 {
+                    // Only fire if this channel targets the right FIFO
+                    if (ch == 1 && dad == 0x0400_00A0) || (ch == 2 && dad == 0x0400_00A4) || true {
+                        // Check which FIFO needs refill
+                    }
+                }
+            }
+        }
+        // Simpler: for each FIFO-special DMA, if FIFO B is destination
+        for ch in 1..=2 {
+            if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
+                let dad = self.dma_dst[ch] & 0x0FFF_FFFF;
+                if dad == 0x0400_00A4 {
+                    self.dma_fifo(ch);
+                }
+            }
+        }
+    }
+
+    fn dma_fifo(&mut self, ch: usize) {
+        // Transfer 4 x 32-bit words
+        let mut src = self.dma_src[ch];
+        let dst = self.dma_dst[ch];
+        let src_ctrl = (self.dma_ctrl[ch] >> 7) & 3;
+        for _ in 0..4 {
+            let v = self.read32(src);
+            self.write32(dst, v);
+            match src_ctrl {
+                0 => src = src.wrapping_add(4),
+                1 => src = src.wrapping_sub(4),
+                _ => {}
+            }
+        }
+        self.dma_src[ch] = src;
+        // FIFO DMA never disables unless enable cleared
+    }
+
+    fn dma_run(&mut self, ch: usize) {
+        let ctrl = self.dma_ctrl[ch];
+        let word = (ctrl & (1 << 10)) != 0;
+        let mut src = self.dma_src[ch];
+        let mut dst = self.dma_dst[ch];
+        let mut count = self.dma_count[ch];
+        // For special FIFO, count is forced to 4 words
+        if ((ctrl >> 12) & 3) == 3 && ch >= 1 && ch <= 2 {
+            count = 4;
+        }
+        let src_adj = match (ctrl >> 7) & 3 {
+            0 => 1i32,
+            1 => -1,
+            2 | 3 => 0,
+            _ => 0,
+        };
+        let dst_mode = (ctrl >> 5) & 3;
+        let dst_adj = match dst_mode {
+            0 | 3 => 1i32,
+            1 => -1,
+            2 => 0,
+            _ => 0,
+        };
+        let step = if word { 4i32 } else { 2i32 };
+
+        // Mask addresses
+        if ch == 0 {
+            src &= 0x07FF_FFFF;
+            dst &= 0x07FF_FFFF;
+        } else {
+            src &= 0x0FFF_FFFF;
+            dst &= 0x0FFF_FFFF;
+        }
+
+        for _ in 0..count {
+            if word {
+                let v = self.read32(src);
+                self.write32(dst, v);
+            } else {
+                let v = self.read16(src);
+                self.write16(dst, v);
+            }
+            src = (src as i32).wrapping_add(src_adj * step) as u32;
+            dst = (dst as i32).wrapping_add(dst_adj * step) as u32;
+        }
+
+        self.dma_src[ch] = src;
+        if dst_mode == 3 {
+            // reload dest
+            self.dma_dst[ch] = self.dma_dad[ch];
+        } else {
+            self.dma_dst[ch] = dst;
+        }
+
+        let repeat = (ctrl & (1 << 9)) != 0;
+        let timing = (ctrl >> 12) & 3;
+        if repeat && timing != 0 {
+            // Keep enabled, reload count
+            let mut c = self.dma_cnt[ch] as u32;
+            if c == 0 {
+                c = if ch == 3 { 0x10000 } else { 0x4000 };
+            }
+            self.dma_count[ch] = c;
+            if dst_mode == 3 {
+                self.dma_dst[ch] = self.dma_dad[ch];
+            }
+        } else if timing != 3 {
+            // Disable
+            self.dma_ctrl[ch] &= !0x8000;
+            self.write_io16_raw(0xBA + (ch as u32) * 12, self.dma_ctrl[ch]);
+        }
+
+        if ctrl & (1 << 14) != 0 {
+            self.request_irq(1 << (8 + ch));
+        }
+    }
+
+    /// Advance timers by `cycles` CPU cycles. Returns nothing; sets IRQs.
+    pub fn tick_timers(&mut self, cycles: u32) {
+        let mut overflow = [false; 4];
+        for i in 0..4 {
+            let ctrl = self.tm_ctrl[i];
+            if ctrl & 0x80 == 0 {
+                continue;
+            }
+            let countup = i > 0 && (ctrl & 0x4) != 0;
+            if countup {
+                continue; // handled via cascade
+            }
+            let prescale = match ctrl & 3 {
+                0 => 1u32,
+                1 => 64,
+                2 => 256,
+                _ => 1024,
+            };
+            self.tm_sub[i] += cycles;
+            while self.tm_sub[i] >= prescale {
+                self.tm_sub[i] -= prescale;
+                let (n, car) = self.tm_counter[i].overflowing_add(1);
+                self.tm_counter[i] = n;
+                if car {
+                    self.tm_counter[i] = self.tm_reload[i];
+                    overflow[i] = true;
+                    if ctrl & 0x40 != 0 {
+                        self.request_irq(1 << (3 + i));
+                    }
+                    // cascade
+                    let mut c = i + 1;
+                    while c < 4 {
+                        let cc = self.tm_ctrl[c];
+                        if cc & 0x80 != 0 && (cc & 0x4) != 0 {
+                            let (n2, car2) = self.tm_counter[c].overflowing_add(1);
+                            self.tm_counter[c] = n2;
+                            if car2 {
+                                self.tm_counter[c] = self.tm_reload[c];
+                                overflow[c] = true;
+                                if cc & 0x40 != 0 {
+                                    self.request_irq(1 << (3 + c));
+                                }
+                                c += 1;
+                            } else {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // FIFO timer overflow -> APU
+        if overflow[0] {
+            self.apu.on_timer_overflow(0, &mut |need_a, need_b| {
+                if need_a {
+                    // fire FIFO A DMA
+                }
+                if need_b {}
+            });
+        }
+        if overflow[1] {
+            self.apu.on_timer_overflow(1, &mut |_, _| {});
+        }
+        // Check FIFO DMA after timer tick
+        self.check_fifo_dma();
+    }
+
+    pub fn check_fifo_dma(&mut self) {
+        if self.apu.fifo_a_len() <= 16 {
+            for ch in 1..=2 {
+                if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
+                    let dad = self.dma_dad[ch] & 0x0FFF_FFFF;
+                    if dad == 0x0400_00A0 {
+                        self.dma_fifo(ch);
+                    }
+                }
+            }
+        }
+        if self.apu.fifo_b_len() <= 16 {
+            for ch in 1..=2 {
+                if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 3 {
+                    let dad = self.dma_dad[ch] & 0x0FFF_FFFF;
+                    if dad == 0x0400_00A4 {
+                        self.dma_fifo(ch);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn set_keys_active_high(&mut self, keys: u32) {
+        // ABI is active-high pressed; hardware is active-low
+        self.keys = (!(keys as u16)) & 0x3FF;
+    }
+}

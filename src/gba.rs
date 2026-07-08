@@ -1,0 +1,173 @@
+//! GBA system: CPU + bus + frame runner.
+
+use crate::bus::{Bus, CYCLES_PER_SCANLINE, HBLANK_START, TOTAL_LINES, VISIBLE_LINES};
+use crate::cpu::Cpu;
+use crate::apu::SAMPLE_RATE;
+
+pub struct Gba {
+    pub cpu: Cpu,
+    pub bus: Bus,
+    pub audio_out: Vec<i16>,
+    pub audio_pairs: usize,
+    line_cycle: u32,
+}
+
+impl Gba {
+    pub fn new() -> Self {
+        Self {
+            cpu: Cpu::new(),
+            bus: Bus::new(),
+            audio_out: Vec::with_capacity(2048),
+            audio_pairs: 0,
+            line_cycle: 0,
+        }
+    }
+
+    pub fn load_rom(&mut self, data: &[u8]) {
+        self.bus.load_rom(data);
+        self.reset();
+    }
+
+    pub fn reset(&mut self) {
+        self.bus.soft_reset_io();
+        self.cpu.reset();
+        // r15 = next fetch = 0 (ARM reset vector)
+        self.cpu.r[15] = 0;
+        self.cpu.cpsr = crate::cpu::MODE_SYS | (1 << 7) | (1 << 6); // SYS, I, F
+        self.audio_out.clear();
+        self.audio_pairs = 0;
+        self.line_cycle = 0;
+        self.bus.ppu.latch_affine_at_vblank_end();
+    }
+
+    pub fn set_keys(&mut self, keys: u32) {
+        self.bus.set_keys_active_high(keys);
+    }
+
+    pub fn run_frame(&mut self) {
+        // Drain previous audio into sticky buffer only if not yet drained
+        // Start of frame: reload affine
+        self.bus.ppu.latch_affine_at_vblank_end();
+        self.bus.ppu.set_vblank(false);
+
+        for line in 0..TOTAL_LINES {
+            self.bus.ppu.vcount = line;
+            self.bus.ppu.set_hblank(false);
+
+            // V-counter match IRQ
+            let lyc = (self.bus.ppu.dispstat_w >> 8) as u16;
+            if line == lyc && self.bus.ppu.dispstat_w & 0x20 != 0 {
+                self.bus.request_irq(1 << 2);
+            }
+
+            // VBlank start at line 160
+            if line == VISIBLE_LINES {
+                self.bus.ppu.set_vblank(true);
+                if self.bus.ppu.dispstat_w & 0x08 != 0 {
+                    self.bus.request_irq(1 << 0);
+                }
+                self.bus.dma_on_vblank();
+            }
+
+            // Visible: render during hdraw
+            let hdraw = HBLANK_START;
+            self.run_cycles(hdraw);
+
+            // HBlank
+            self.bus.ppu.set_hblank(true);
+            if self.bus.ppu.dispstat_w & 0x10 != 0 {
+                self.bus.request_irq(1 << 1);
+            }
+            if line < VISIBLE_LINES {
+                // Render scanline just before/at hblank
+                let ppu = &mut self.bus.ppu;
+                // need vram/palette/oam - split borrows
+            }
+            self.render_line(line);
+            self.bus.dma_on_hblank();
+
+            let hblank_cycles = CYCLES_PER_SCANLINE - hdraw;
+            self.run_cycles(hblank_cycles);
+        }
+
+        // Collect audio samples produced this frame
+        let (samples, n) = self.bus.apu.take_samples();
+        self.audio_out = samples;
+        self.audio_pairs = n;
+    }
+
+    fn render_line(&mut self, line: u16) {
+        if line < VISIBLE_LINES {
+            // Safe split via raw parts
+            let vram_ptr = self.bus.vram.as_ptr();
+            let pal_ptr = self.bus.palette.as_ptr();
+            let oam_ptr = self.bus.oam.as_ptr();
+            let vram_len = self.bus.vram.len();
+            let pal_len = self.bus.palette.len();
+            let oam_len = self.bus.oam.len();
+            // SAFETY: ppu only reads these buffers, doesn't alias mutably with them
+            let vram = unsafe { std::slice::from_raw_parts(vram_ptr, vram_len) };
+            let palette = unsafe { std::slice::from_raw_parts(pal_ptr, pal_len) };
+            let oam = unsafe { std::slice::from_raw_parts(oam_ptr, oam_len) };
+            self.bus.ppu.render_scanline(line, vram, palette, oam);
+        }
+    }
+
+    fn run_cycles(&mut self, cycles: u32) {
+        let mut left = cycles as i32;
+        while left > 0 {
+            // HALT: skip to next IRQ or end of budget
+            if self.cpu.halted || self.bus.halt {
+                if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
+                    self.cpu.halted = false;
+                    self.bus.halt = false;
+                } else if self.bus.irq_pending() {
+                    // I flag set but IRQ pending — still leave halt on real HW when IME/IE match
+                    // HALT ends when any selected IRQ is pending (even if CPSR.I set)
+                    self.cpu.halted = false;
+                    self.bus.halt = false;
+                } else {
+                    // burn remaining cycles
+                    self.bus.tick_timers(left as u32);
+                    self.bus.apu.tick(left as u32);
+                    self.bus.check_fifo_dma();
+                    return;
+                }
+            }
+
+            // Check IRQ before instruction
+            if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
+                self.cpu.check_irq(&self.bus);
+            }
+
+            let c = self.cpu.step(&mut self.bus);
+            let c = c.max(1);
+            self.bus.tick_timers(c);
+            self.bus.apu.tick(c);
+            self.bus.check_fifo_dma();
+            // Propagate halt from SWI/HALTCNT
+            if self.bus.halt {
+                self.cpu.halted = true;
+            }
+            left -= c as i32;
+        }
+    }
+
+    pub fn framebuffer(&self) -> &[u32] {
+        &self.bus.ppu.framebuffer
+    }
+
+    pub fn audio_buffer(&self) -> &[i16] {
+        &self.audio_out
+    }
+
+    pub fn audio_samples(&mut self) -> i32 {
+        let n = self.audio_pairs as i32;
+        self.audio_pairs = 0;
+        n
+    }
+
+    pub fn audio_rate(&self) -> i32 {
+        SAMPLE_RATE
+    }
+}
