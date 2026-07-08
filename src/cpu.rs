@@ -158,9 +158,14 @@ impl Cpu {
             return false;
         }
         self.halted = false;
-        // LR = address of next instruction + 4
-        // r15 already points to next instruction
-        let lr = self.r[15].wrapping_add(4);
+        // LR = address of next instruction + 4 (architecture rule).
+        // r15 holds next instruction. For ARM: LR = next+4; for Thumb: LR = next+2
+        // so that SUBS PC, LR, #4 returns to `next` in both cases.
+        let lr = if self.cpsr & T != 0 {
+            self.r[15].wrapping_add(2)
+        } else {
+            self.r[15].wrapping_add(4)
+        };
         self.enter_exception(MODE_IRQ, 0x18, lr);
         true
     }
@@ -294,6 +299,124 @@ impl Cpu {
         }
     }
 
+    /// High-level SWI handlers for cases where the BIOS stub is incomplete.
+    /// Returns true if the SWI was fully handled (PC left at next instruction).
+    fn hle_swi(&mut self, bus: &mut Bus, num: u32) -> bool {
+        match num {
+            // SoftReset / RegisterRamReset — real BIOS
+            0x00 | 0x01 => false,
+            // Halt
+            0x02 => {
+                bus.halt = true;
+                self.halted = true;
+                true
+            }
+            // Stop — treat as halt
+            0x03 => {
+                bus.halt = true;
+                self.halted = true;
+                true
+            }
+            // IntrWait(r0=clear_flag, r1=irq_mask)
+            0x04 => {
+                self.hle_intr_wait(bus, self.r[0], self.r[1]);
+                true
+            }
+            // VBlankIntrWait — IntrWait(1, 1)
+            0x05 => {
+                self.hle_intr_wait(bus, 1, 1);
+                true
+            }
+            // Div / DivArm / Sqrt / ArcTan / ArcTan2 — BIOS
+            0x06 | 0x07 | 0x08 | 0x09 | 0x0A => false,
+            // CpuSet
+            0x0B => {
+                self.hle_cpu_set(bus, false);
+                true
+            }
+            // CpuFastSet
+            0x0C => {
+                self.hle_cpu_set(bus, true);
+                true
+            }
+            // Everything else: real BIOS
+            _ => false,
+        }
+    }
+
+    /// SWI CpuSet / CpuFastSet.
+    /// r0=src, r1=dst, r2=len|mode (bit24=fixed src, bit26=32bit; FastSet always 32-bit units of 8 words).
+    fn hle_cpu_set(&mut self, bus: &mut Bus, fast: bool) {
+        let mut src = self.r[0];
+        let mut dst = self.r[1];
+        let ctrl = self.r[2];
+        let count = ctrl & 0x1F_FFFF;
+        let fixed = (ctrl & (1 << 24)) != 0;
+        if fast {
+            // Word count rounded up to multiple of 8 (32-byte blocks)
+            let words = (count + 7) & !7;
+            // Fixed mode: read fill value once
+            let fill = if fixed { bus.read32(src) } else { 0 };
+            for _ in 0..words {
+                let v = if fixed {
+                    fill
+                } else {
+                    let v = bus.read32(src);
+                    src = src.wrapping_add(4);
+                    v
+                };
+                bus.write32(dst & !3, v);
+                dst = dst.wrapping_add(4);
+            }
+        } else {
+            let word = (ctrl & (1 << 26)) != 0;
+            if word {
+                for _ in 0..count {
+                    let v = if fixed {
+                        bus.read32(src)
+                    } else {
+                        let v = bus.read32(src);
+                        src = src.wrapping_add(4);
+                        v
+                    };
+                    bus.write32(dst & !3, v);
+                    dst = dst.wrapping_add(4);
+                }
+            } else {
+                for _ in 0..count {
+                    let v = if fixed {
+                        bus.read16(src) as u32
+                    } else {
+                        let v = bus.read16(src) as u32;
+                        src = src.wrapping_add(2);
+                        v
+                    };
+                    bus.write16(dst & !1, v as u16);
+                    dst = dst.wrapping_add(2);
+                }
+            }
+        }
+    }
+
+    /// IntrWait: ensure `irq_mask` is enabled in IE, optionally acknowledge
+    /// those IF bits first, enable IME, then Halt until one of them fires.
+    fn hle_intr_wait(&mut self, bus: &mut Bus, clear_flag: u32, irq_mask: u32) {
+        let mask = (irq_mask as u16) & 0x3FFF;
+        if mask == 0 {
+            return;
+        }
+        // Optionally discard already-pending matching IRQs so we wait for the next.
+        if clear_flag != 0 {
+            bus.if_ &= !mask;
+        }
+        // Ensure requested IRQs can wake the CPU (and stay enabled afterwards —
+        // matching real BIOS IntrWait which ORs into IE without restoring).
+        bus.ie |= mask;
+        bus.ime = true;
+        bus.halt = true;
+        self.halted = true;
+    }
+
     // ═══════════════════════════════════════════════════════
     // ARM
     // ═══════════════════════════════════════════════════════
@@ -385,6 +508,10 @@ impl Cpu {
         }
         // SWI
         if (op & 0x0F000000) == 0x0F000000 {
+            let num = op & 0xFF;
+            if self.hle_swi(bus, num) {
+                return 3;
+            }
             self.enter_exception(MODE_SVC, 0x08, pc.wrapping_add(4));
             return 3;
         }
@@ -843,11 +970,21 @@ impl Cpu {
                 let v = bus.read32(addr);
                 if i == 15 {
                     if s {
+                        // Exception return: CPSR := SPSR, then set PC.
+                        // T bit comes from SPSR, NOT from v bit 0 (unlike BX).
+                        // Using bx(v) here wrongly clears T when the stacked PC
+                        // is halfword-aligned with bit0 clear — breaks Thumb returns.
                         let spsr = self.spsr;
                         self.set_mode(spsr & 0x1F);
                         self.cpsr = spsr;
+                        if self.cpsr & T != 0 {
+                            self.r[15] = v & !1;
+                        } else {
+                            self.r[15] = v & !3;
+                        }
+                    } else {
+                        self.bx(v);
                     }
-                    self.bx(v);
                 } else if user {
                     self.write_user(i, v);
                 } else {
@@ -1308,6 +1445,10 @@ impl Cpu {
         if op & 0xF000 == 0xD000 {
             let cc = (op >> 8) & 0xF;
             if cc == 0xF {
+                let num = (op & 0xFF) as u32;
+                if self.hle_swi(bus, num) {
+                    return 3;
+                }
                 self.enter_exception(MODE_SVC, 0x08, pc.wrapping_add(2));
                 return 3;
             }

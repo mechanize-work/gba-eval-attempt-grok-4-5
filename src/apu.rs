@@ -452,6 +452,12 @@ impl Apu {
         f
     }
 
+    pub fn set_fifo_period(&mut self, period: u32) {
+        if period > 0 {
+            self.pcm_period = period.clamp(32, 8192);
+        }
+    }
+
     pub fn on_timer_overflow(&mut self, timer: usize, _cb: &mut dyn FnMut(bool, bool)) {
         // FIFO A/B timer select in SOUNDCNT_H
         let a_tm = (self.soundcnt_h >> 10) & 1;
@@ -807,9 +813,9 @@ impl Apu {
         let mut l = left * 64;
         let mut r = right * 64;
 
-        // Light one-pole (alpha=1/2) — softens steps without heavy lag
-        self.filt_l += (l - self.filt_l) >> 1;
-        self.filt_r += (r - self.filt_r) >> 1;
+        // Mild one-pole (alpha=1/4)
+        self.filt_l += (l - self.filt_l) >> 2;
+        self.filt_r += (r - self.filt_r) >> 2;
         l = self.filt_l;
         r = self.filt_r;
 

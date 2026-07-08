@@ -1074,9 +1074,25 @@ impl Bus {
             let max_n = n0.max(n1);
             for k in 0..max_n {
                 if k < n0 {
+                    let period = (0x10000u32 - self.tm_reload[0] as u32)
+                        * match self.tm_ctrl[0] & 3 {
+                            0 => 1,
+                            1 => 64,
+                            2 => 256,
+                            _ => 1024,
+                        };
+                    self.apu.set_fifo_period(period.max(1));
                     self.apu.on_timer_overflow(0, &mut |_, _| {});
                 }
                 if k < n1 {
+                    let period = (0x10000u32 - self.tm_reload[1] as u32)
+                        * match self.tm_ctrl[1] & 3 {
+                            0 => 1,
+                            1 => 64,
+                            2 => 256,
+                            _ => 1024,
+                        };
+                    self.apu.set_fifo_period(period.max(1));
                     self.apu.on_timer_overflow(1, &mut |_, _| {});
                 }
                 if (k & 3) == 3 {

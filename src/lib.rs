@@ -261,11 +261,12 @@ pub fn gba_debug_state(h: &EmuHandle, f: u32) -> String {
         s.len() as u32
     };
     format!(
-        "f{} PC={:08X} CPSR={:08X} DISPCNT={:04X} IE={:04X} IF={:04X} IME={} halt={} TM0={:04X}/{:04X}c{:04X} TM1={:04X}/{:04X}c{:04X} TM2={:04X}/{:04X} DMAcnt={:04X},{:04X},{:04X},{:04X} uniq={} fb0={:08X}",
+        "f{} PC={:08X} CPSR={:08X} DISPCNT={:04X} DISPSTAT={:04X} IE={:04X} IF={:04X} IME={} halt={} TM0={:04X}/{:04X}c{:04X} TM1={:04X}/{:04X}c{:04X} TM2={:04X}/{:04X} DMAcnt={:04X},{:04X},{:04X},{:04X} uniq={} fb0={:08X} KEYCNT={:04X}",
         f,
         h.0.cpu.r[15],
         h.0.cpu.cpsr,
         b.ppu.dispcnt,
+        b.ppu.dispstat(),
         b.ie,
         b.if_,
         b.ime as u8,
@@ -274,7 +275,8 @@ pub fn gba_debug_state(h: &EmuHandle, f: u32) -> String {
         b.tm_counter[1], b.tm_reload[1], b.tm_ctrl[1],
         b.tm_counter[2], b.tm_reload[2],
         b.dma_cnt[0], b.dma_cnt[1], b.dma_cnt[2], b.dma_cnt[3],
-        uniq, fb0
+        uniq, fb0,
+        b.read_io16_raw_pub(0x132),
     )
 }
 
