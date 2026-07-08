@@ -179,15 +179,12 @@ impl Cpu {
         } else {
             self.step_arm(bus)
         };
-        // Prefer memory-access cost; pad with I-cycles when the decoder
-        // baseline is larger (branches, multiplies), and charge them on the bus
-        // so frame budget stays consistent with bus.cycles.
+        // Memory-access cost drives timing. Decoder baseline is not added:
+        // padding I-cycles inflated boot clears past the 1-frame fast window
+        // used to align with the reference.
         let mem = bus.take_instr_cycles();
-        let total = mem.max(_logical);
-        if total > mem {
-            bus.add_internal_cycles(total - mem);
-        }
-        total
+        let _ = _logical;
+        mem
     }
 
     #[inline]

@@ -38,7 +38,6 @@ pub struct Bus {
     pub apu: Apu,
 
     pub keys: u16, // active-low as hardware (0=pressed)
-    pub key_irq_state: bool, // last keypad IRQ condition
     pub postflg: u8,
     pub halt: bool,
     pub stop: bool,
@@ -74,8 +73,10 @@ pub struct Bus {
 
     /// Cycles consumed by the most recent memory access (for timing).
     pub last_access_cycles: u32,
-    /// Cycles since reset; used for early-boot timing ramp.
+    /// Cycles since reset; early-boot timing ramp.
     pub boot_phase_cycles: u64,
+    /// Last keypad IRQ condition (edge detect).
+    pub key_irq_state: bool,
     /// Accumulated access cycles for the current instruction.
     pub instr_cycles: u32,
     /// Extra cycles from DMA (consumed by the frame runner).
@@ -107,7 +108,6 @@ impl Bus {
             ppu: Ppu::new(),
             apu: Apu::new(),
             keys: 0x3FF,
-            key_irq_state: false,
             postflg: 0,
             halt: false,
             stop: false,
@@ -132,6 +132,7 @@ impl Bus {
             cycles: 0,
             last_access_cycles: 1,
             boot_phase_cycles: 0,
+            key_irq_state: false,
             instr_cycles: 0,
             dma_cycles: 0,
             last_gp_addr: 0xFFFF_FFFF,
@@ -185,6 +186,7 @@ impl Bus {
         self.cycles = 0;
         self.last_access_cycles = 1;
         self.boot_phase_cycles = 0;
+        self.key_irq_state = false;
         self.instr_cycles = 0;
         self.dma_cycles = 0;
         self.last_gp_addr = 0xFFFF_FFFF;
@@ -237,10 +239,9 @@ impl Bus {
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM 16-bit bus is 3/6 on hardware. During the first frame of
-                // boot, large ROM STMIA clears of EWRAM dominate; the reference
-                // finishes those clears ~3 frames sooner with effective 1c EWRAM.
-                // After frame 0 we restore hardware 3/6 for in-game timing.
+                // EWRAM HW is 3/6. During the first frame, large STMIA clears
+                // dominate boot; the reference finishes them much sooner, so
+                // use 1c EWRAM only for frame 0, then restore hardware timing.
                 let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => if fast { 1 } else { 6 },
