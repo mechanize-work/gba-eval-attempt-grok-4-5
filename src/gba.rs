@@ -157,7 +157,7 @@ impl Gba {
 
             // Check IRQ before instruction
             if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
-                self.cpu.check_irq(&self.bus);
+                self.cpu.check_irq(&mut self.bus);
             }
 
             let c0 = self.bus.cycles;

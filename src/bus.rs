@@ -242,7 +242,9 @@ impl Bus {
                 // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
                 // keep 1c EWRAM for the first frame so BSS/.data copies finish
                 // in time to match the reference, then restore HW timing.
-                // 2-frame fast window regressed Meteorain mid-frame transitions.
+                // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
+                // keep 1c EWRAM for the first frame so BSS/.data copies finish
+                // in time to match the reference, then restore HW timing.
                 let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => if fast { 1 } else { 6 },
@@ -297,6 +299,10 @@ impl Bus {
                                 // Default WAITCNT (0) games under-account I/pipeline
                                 // costs; titles that program real waitstates already
                                 // match without this pad (e.g. Trogdor → 4017h).
+                                // Full +1 pen on all ROM accesses after ~2 frames for
+                                // WAITCNT=0 titles (Meteorain). N/S both need it once
+                                // the absolute frame scheduler stops granting free
+                                // overshoot; IRQ entry residual covers title hold.
                                 let pen = if self.waitcnt & 0x7FFF == 0
                                     && self.boot_phase_cycles >= 280896 * 2
                                 { 1 } else { 0 };

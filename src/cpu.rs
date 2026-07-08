@@ -150,7 +150,7 @@ impl Cpu {
         self.r[15] = vector;
     }
 
-    pub fn check_irq(&mut self, bus: &Bus) -> bool {
+    pub fn check_irq(&mut self, bus: &mut Bus) -> bool {
         if self.cpsr & I != 0 {
             return false;
         }
@@ -164,6 +164,8 @@ impl Cpu {
         // returns to the previous instruction (often re-entering SWI VBlankIntrWait).
         let lr = self.r[15].wrapping_add(4);
         self.enter_exception(MODE_IRQ, 0x18, lr);
+        // IRQ entry residual (vector fetch + mode switch beyond the first step).
+        bus.add_internal_cycles(4);
         true
     }
 

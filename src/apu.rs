@@ -810,22 +810,22 @@ impl Apu {
 
         // Bias and clip to 10-bit PWM range, then expand to i16.
         // Centre on the programmed bias (not a fixed 0x200).
-        // *64 maps the 10-bit DAC into i16; a one-pole softens edges so a
-        // single startup transient cannot rail the whole stream.
+        // *72 ≈ oracle peak/RMS on DirectSound titles (was soft at *64).
         let bias = (self.soundbias & 0x3FF) as i32;
         let left = (left_m + bias).clamp(0, 0x3FF) - bias;
         let right = (right_m + bias).clamp(0, 0x3FF) - bias;
-        let mut l = left * 64;
-        let mut r = right * 64;
+        let mut l = left * 72;
+        let mut r = right * 72;
 
-        // One-pole low-pass alpha=1/8 (reconstruction). Snap on the first
+        // One-pole low-pass alpha=1/4 (reconstruction). Snap on the first
         // sample so a cold filter doesn't produce a single full-scale glitch.
+        // Lighter than 1/8 so short FIFO edges keep peak energy closer to ref.
         if self.sample_count == 0 && self.filt_l == 0 && self.filt_r == 0 && (l != 0 || r != 0) {
             self.filt_l = l;
             self.filt_r = r;
         } else {
-            self.filt_l += (l - self.filt_l) >> 3;
-            self.filt_r += (r - self.filt_r) >> 3;
+            self.filt_l += (l - self.filt_l) >> 2;
+            self.filt_r += (r - self.filt_r) >> 2;
         }
         l = self.filt_l;
         r = self.filt_r;

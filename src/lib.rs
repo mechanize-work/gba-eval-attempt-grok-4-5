@@ -52,7 +52,7 @@ pub fn gba_dispcnt(h: &EmuHandle) -> u16 {
 pub fn gba_step(h: &mut EmuHandle) -> bool {
     // Single CPU step with timing side effects minimal
     if h.0.bus.irq_pending() && h.0.cpu.cpsr & (1<<7) == 0 {
-        h.0.cpu.check_irq(&h.0.bus);
+        h.0.cpu.check_irq(&mut h.0.bus);
     }
     let c = h.0.cpu.step(&mut h.0.bus);
     h.0.bus.tick_timers(c);
