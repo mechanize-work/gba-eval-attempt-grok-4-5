@@ -333,14 +333,16 @@ impl Apu {
                 }
                 self.soundcnt_h = val & !0x8800;
                 // Single-FIFO A→L+R (no B), e.g. anguna: oracle dump phase sits
-                // ~30 samples earlier than dual-FIFO mono-pair titles (TG). Trim
-                // the Mesen-align delay once while the line is still filling.
+                // a little earlier than dual-FIFO titles (TG @ 1666). Leading
+                // silence is padded to `out_delay_target`, so a larger target
+                // delays real content. 1650 (=1666-16) centres deep anguna
+                // play at lag 0 after the frame-epoch + FIFO-chunk fixes.
                 let h = self.soundcnt_h;
                 let a_both = h & 0x300 == 0x300 && h & 0x3000 == 0;
                 if a_both && !self.phase_nudged && self.out_delay_r == 0 {
                     let filled = self.out_delay.len() / 2;
                     if filled < self.out_delay_target {
-                        self.out_delay_target = 1636; // 1666 - 30
+                        self.out_delay_target = 1650; // 1666 - 16
                     }
                 }
                 if val & 0x8800 != 0 {
