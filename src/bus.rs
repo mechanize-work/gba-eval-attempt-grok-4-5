@@ -1119,14 +1119,94 @@ impl Bus {
                 self.ppu.bgcnt[3] = val;
                 self.write_io16_raw(0x00E, val);
             }
-            0x010 => self.ppu.bghofs[0] = val & 0x1FF,
-            0x012 => self.ppu.bgvofs[0] = val & 0x1FF,
-            0x014 => self.ppu.bghofs[1] = val & 0x1FF,
-            0x016 => self.ppu.bgvofs[1] = val & 0x1FF,
-            0x018 => self.ppu.bghofs[2] = val & 0x1FF,
-            0x01A => self.ppu.bgvofs[2] = val & 0x1FF,
-            0x01C => self.ppu.bghofs[3] = val & 0x1FF,
-            0x01E => self.ppu.bgvofs[3] = val & 0x1FF,
+            0x010 => {
+                if self.evt_enable && self.ppu.bghofs[0] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "HOFS0 {}->{} vc={}",
+                        self.ppu.bghofs[0],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bghofs[0] = val & 0x1FF;
+            }
+            0x012 => {
+                if self.evt_enable && self.ppu.bgvofs[0] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "VOFS0 {}->{} vc={}",
+                        self.ppu.bgvofs[0],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bgvofs[0] = val & 0x1FF;
+            }
+            0x014 => {
+                if self.evt_enable && self.ppu.bghofs[1] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "HOFS1 {}->{} vc={}",
+                        self.ppu.bghofs[1],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bghofs[1] = val & 0x1FF;
+            }
+            0x016 => {
+                if self.evt_enable && self.ppu.bgvofs[1] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "VOFS1 {}->{} vc={}",
+                        self.ppu.bgvofs[1],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bgvofs[1] = val & 0x1FF;
+            }
+            0x018 => {
+                if self.evt_enable && self.ppu.bghofs[2] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "HOFS2 {}->{} vc={}",
+                        self.ppu.bghofs[2],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bghofs[2] = val & 0x1FF;
+            }
+            0x01A => {
+                if self.evt_enable && self.ppu.bgvofs[2] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "VOFS2 {}->{} vc={}",
+                        self.ppu.bgvofs[2],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bgvofs[2] = val & 0x1FF;
+            }
+            0x01C => {
+                if self.evt_enable && self.ppu.bghofs[3] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "HOFS3 {}->{} vc={}",
+                        self.ppu.bghofs[3],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bghofs[3] = val & 0x1FF;
+            }
+            0x01E => {
+                if self.evt_enable && self.ppu.bgvofs[3] != (val & 0x1FF) {
+                    self.evt_log.push(format!(
+                        "VOFS3 {}->{} vc={}",
+                        self.ppu.bgvofs[3],
+                        val & 0x1FF,
+                        self.ppu.vcount
+                    ));
+                }
+                self.ppu.bgvofs[3] = val & 0x1FF;
+            }
             0x020 => self.ppu.bg_pa[0] = val as i16,
             0x022 => self.ppu.bg_pb[0] = val as i16,
             0x024 => self.ppu.bg_pc[0] = val as i16,
@@ -1180,7 +1260,7 @@ impl Bus {
                 self.write_io16_raw(0x04A, val);
             }
             0x04C => {
-                if self.trace_io_bld {
+                if (self.trace_io_bld || self.evt_enable) && self.ppu.mosaic != val {
                     self.evt_log.push(format!(
                         "MOS {:04X}->{:04X} vc={} cyc={}",
                         self.ppu.mosaic, val, self.ppu.vcount, self.cycles

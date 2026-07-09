@@ -439,3 +439,43 @@ path = "src/bin/ang_paldiff.rs"
 [[bin]]
 name = "ang_bldmos"
 path = "src/bin/ang_bldmos.rs"
+
+[[bin]]
+name = "ang_vramseq"
+path = "src/bin/ang_vramseq.rs"
+
+[[bin]]
+name = "multi_idle"
+path = "src/bin/multi_idle.rs"
+
+[[bin]]
+name = "ang_scrolltr"
+path = "src/bin/ang_scrolltr.rs"
+
+[[bin]]
+name = "ang_postpeq"
+path = "src/bin/ang_postpeq.rs"
+
+[[bin]]
+name = "ang_mosvar2"
+path = "src/bin/ang_mosvar2.rs"
+
+[[bin]]
+name = "ang_f780"
+path = "src/bin/ang_f780.rs"
+
+[[bin]]
+name = "ang_sprdump"
+path = "src/bin/ang_sprdump.rs"
+
+[[bin]]
+name = "ang_sprmap"
+path = "src/bin/ang_sprmap.rs"
+
+[[bin]]
+name = "ang_force1d"
+path = "src/bin/ang_force1d.rs"
+
+[[bin]]
+name = "ang_sprpix"
+path = "src/bin/ang_sprpix.rs"
