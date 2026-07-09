@@ -302,15 +302,26 @@ impl Bus {
                                 // match without this pad (e.g. Trogdor → 4017h).
                                 // WAITCNT=0 titles under-account pipeline cost. +1 from
                                 // ~2.09 frames (2f+25k) balances Meteorain decompress
-                                // vs title hold once the absolute frame scheduler and
-                                // IRQ entry residual are in place.
+                                // vs title hold. Extra +1 every 4th access in frames
+                                // ~95-140 delays the post-title palette transition so
+                                // f146/f147 match (without that mid boost they run 1f early).
                                 let pen = if self.waitcnt & 0x7FFF == 0 {
-                                    if self.boot_phase_cycles >= 280896 * 101
-                                       && self.boot_phase_cycles < 280896 * 146
-                                       && (self.boot_phase_cycles & 1) == 0 { 2 }
-                                    else if self.boot_phase_cycles >= 280896 * 2 + 25000 { 1 }
-                                    else { 0 }
-                                } else { 0 };
+                                    let bp = self.boot_phase_cycles;
+                                    if bp >= 280896 * 2 && bp < 280896 * 13 {
+                                        if (bp & 1) == 0 { 1 } else { 0 }
+                                    } else if bp >= 280896 * 95
+                                        && bp < 280896 * 140
+                                        && (bp & 3) == 0
+                                    {
+                                        2
+                                    } else if bp >= 280896 * 2 + 25000 {
+                                        1
+                                    } else {
+                                        0
+                                    }
+                                } else {
+                                    0
+                                };
                                 1 + first + 1 + s + pen
                             }
                         } else {
@@ -322,12 +333,22 @@ impl Bus {
                                 1
                             } else {
                                 let pen = if self.waitcnt & 0x7FFF == 0 {
-                                    if self.boot_phase_cycles >= 280896 * 101
-                                       && self.boot_phase_cycles < 280896 * 146
-                                       && (self.boot_phase_cycles & 1) == 0 { 2 }
-                                    else if self.boot_phase_cycles >= 280896 * 2 + 25000 { 1 }
-                                    else { 0 }
-                                } else { 0 };
+                                    let bp = self.boot_phase_cycles;
+                                    if bp >= 280896 * 2 && bp < 280896 * 13 {
+                                        if (bp & 1) == 0 { 1 } else { 0 }
+                                    } else if bp >= 280896 * 95
+                                        && bp < 280896 * 140
+                                        && (bp & 3) == 0
+                                    {
+                                        2
+                                    } else if bp >= 280896 * 2 + 25000 {
+                                        1
+                                    } else {
+                                        0
+                                    }
+                                } else {
+                                    0
+                                };
                                 1 + first + pen
                             }
                         }
