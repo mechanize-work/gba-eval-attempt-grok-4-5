@@ -364,26 +364,30 @@ impl Cpu {
         }
     }
 
-    /// IntrWait — match real BIOS (SWI 0x04 at 0x244):
-    ///   * clear_flag only clears the BIOS check mirror at 0x03FFFFF8, never IF
-    ///   * IME=1, CPSR.I cleared (IRQs enabled)
-    ///   * halt until (BIOS_flags & mask) != 0, then clear those flag bits
-    ///
-    /// Waiting on IF (and clearing IF) was wrong: a VBlank that latched IF while
-    /// IME was off would be discarded, so the game VBlank ISR (DMA FIFO reload)
-    /// ran one frame late — TG audio cliff after f811. Real IntrWait leaves IF
-    /// set; enabling IME lets the pending IRQ run, which ORs IF into BIOS flags
-    /// and runs the user handler before the wait completes.
+    /// IntrWait — hybrid of real BIOS (SWI 0x04) and oracle frame phase:
+    ///   * clear_flag clears BIOS check flags at 0x03FFFFF8 AND matching IF bits.
+    ///     Real BIOS does not touch IF; however when IME-off work overruns a
+    ///     VBlank (TG f806–807), leaving IF pending makes the catch-up ISR +
+    ///     main loop run a full frame early (emu f808 == ref f809). Clearing IF
+    ///     forces a wait for the *next* VBlank and restores pixel phase.
+    ///   * Wait on BIOS flags (set by the IRQ stub), not raw IF — so the user
+    ///     VBlank handler always runs before IntrWait returns.
+    ///   * IME=1, CPSR.I cleared.
     fn hle_intr_wait(&mut self, bus: &mut Bus, clear_flag: u32, irq_mask: u32) {
         let mask = (irq_mask as u16) & 0x3FFF;
         if mask == 0 {
             return;
         }
-        // Real BIOS never writes IF here — only 0x03FFFFF8.
         let lo = bus.iwram[0x7FF8];
         let hi = bus.iwram[0x7FF9];
         let bios_flags = lo as u16 | ((hi as u16) << 8);
         if clear_flag != 0 {
+            // Clear matching IF bits so a VBlank that latched while IME was off
+            // does not immediately re-enter the ISR and advance game logic by
+            // an extra frame (TG: emu f808 == ref f809 without this). FIFO DMA
+            // reload for that missed VBlank is handled at VBlank raise time
+            // (see Gba::run_frame) so audio phase stays sample-accurate.
+            bus.if_ &= !mask;
             let n = bios_flags & !mask;
             bus.iwram[0x7FF8] = n as u8;
             bus.iwram[0x7FF9] = (n >> 8) as u8;

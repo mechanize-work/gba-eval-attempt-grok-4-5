@@ -1207,6 +1207,19 @@ impl Bus {
         }
     }
 
+    /// Re-latch internal source addresses for FIFO/special DMA (ch1/2 mode 3)
+    /// from the programmed SAD registers. Used when a VBlank ISR that would
+    /// disable/re-enable sound DMA is skipped (IME off at VBlank during a
+    /// multi-IRQ critical section).
+    pub fn reload_fifo_dma_sources(&mut self) {
+        for ch in 1..=2 {
+            let ctrl = self.dma_ctrl[ch];
+            if ctrl & 0x8000 != 0 && ((ctrl >> 12) & 3) == 3 {
+                self.dma_src[ch] = self.dma_sad[ch];
+            }
+        }
+    }
+
     pub fn dma_on_vblank(&mut self) {
         for ch in 0..4 {
             if self.dma_ctrl[ch] & 0x8000 != 0 && ((self.dma_ctrl[ch] >> 12) & 3) == 1 {

@@ -528,6 +528,22 @@ impl Apu {
         }
     }
 
+    /// Stretch the output delay by `n` samples, filling with the current held
+    /// PCM so the stream after this point is delayed by `n` without a gap.
+    /// Used to realign after an IME-off VBlank FIFO reload (TG post-f811).
+    pub fn phase_delay_nudge(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let ls = self.filt_l.clamp(-32768, 32767) as i16;
+        let rs = self.filt_r.clamp(-32768, 32767) as i16;
+        self.out_delay_target = self.out_delay_target.saturating_add(n);
+        for _ in 0..n {
+            self.out_delay.push(ls);
+            self.out_delay.push(rs);
+        }
+    }
+
     /// Recompute mixer target after FIFO pop or PSG change; records period for lerp.
     pub fn capture_pcm(&mut self) {
         let (l, r) = self.mix_raw();
