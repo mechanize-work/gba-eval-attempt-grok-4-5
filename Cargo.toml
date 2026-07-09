@@ -383,3 +383,27 @@ path = "src/bin/ang_vramline.rs"
 [[bin]]
 name = "ang_mosseq"
 path = "src/bin/ang_mosseq.rs"
+
+[[bin]]
+name = "ang_mosbits"
+path = "src/bin/ang_mosbits.rs"
+
+[[bin]]
+name = "ang_bg0map"
+path = "src/bin/ang_bg0map.rs"
+
+[[bin]]
+name = "ang_resprobe"
+path = "src/bin/ang_resprobe.rs"
+
+[[bin]]
+name = "ang_goldhunt"
+path = "src/bin/ang_goldhunt.rs"
+
+[[bin]]
+name = "ang_pixprobe"
+path = "src/bin/ang_pixprobe.rs"
+
+[[bin]]
+name = "ang_iotrace"
+path = "src/bin/ang_iotrace.rs"
