@@ -364,9 +364,14 @@ impl Cpu {
         }
     }
 
-    /// IntrWait: optionally ack matching IF bits, OR mask into IE, IME=1, halt
+    /// IntrWait: optionally discard old flags, OR mask into IE, IME=1, halt
     /// until one of the *requested* IRQs is pending (not any IE&IF — timer IRQs
     /// must not end a VBlank wait or the game main loop double-steps).
+    ///
+    /// Real BIOS waits on the BIOS interrupt-check mirror at 0x03FFFFF8 (set by
+    /// the IRQ handler). We wait on `IF & mask` which is set before the handler
+    /// runs; on wake we also clear the BIOS mirror bits (as real IntrWait does
+    /// on return) so a subsequent clear_flag=0 wait does not spuriously return.
     fn hle_intr_wait(&mut self, bus: &mut Bus, clear_flag: u32, irq_mask: u32) {
         let mask = (irq_mask as u16) & 0x3FFF;
         if mask == 0 {
@@ -382,9 +387,17 @@ impl Cpu {
             let n = cur & !mask;
             bus.iwram[0x7FF8] = n as u8;
             bus.iwram[0x7FF9] = (n >> 8) as u8;
-        } else if (bus.if_ & mask) != 0 {
-            // clear_flag=0: return immediately if any requested IRQ already pending.
-            return;
+        } else {
+            // clear_flag=0: return immediately if BIOS flag or IF already has bits.
+            let lo = bus.iwram[0x7FF8];
+            let hi = bus.iwram[0x7FF9];
+            let bios_flags = lo as u16 | ((hi as u16) << 8);
+            if (bios_flags & mask) != 0 || (bus.if_ & mask) != 0 {
+                let n = bios_flags & !mask;
+                bus.iwram[0x7FF8] = n as u8;
+                bus.iwram[0x7FF9] = (n >> 8) as u8;
+                return;
+            }
         }
         bus.ie |= mask;
         bus.ime = true;

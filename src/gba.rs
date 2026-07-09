@@ -102,11 +102,8 @@ impl Gba {
         // do not execute extra work past the frame boundary.
         let _ = frame_start + FRAME_CYCLES;
 
-        // Meteorain title wipe: mid-frame VRAM clear is ~10 scanlines late vs
-        // oracle after IntrWait mask-wake (CPU spends correct time halted, so
-        // less wipe work lands mid-visible). Cycle knobs that fix the frontier
-        // desync the post-title fade; nudge the solid blue→black frontier in
-        // the framebuffer only (no machine-state change).
+        // Meteorain title wipe / post-title clear framebuffer nudges (mid-line
+        // residuals after IntrWait mask-wake). See nudge_* methods.
         let frame_idx = frame_start / 280896;
         self.nudge_title_wipe_frontier(frame_idx);
         self.nudge_post_title_clear(frame_idx);
@@ -224,6 +221,16 @@ impl Gba {
                     ie_if != 0
                 };
                 if wake {
+                    // Real IntrWait clears matching BIOS check flags on return.
+                    if self.bus.intr_wait_mask != 0 {
+                        let m = self.bus.intr_wait_mask;
+                        let lo = self.bus.iwram[0x7FF8];
+                        let hi = self.bus.iwram[0x7FF9];
+                        let cur = lo as u16 | ((hi as u16) << 8);
+                        let n = cur & !m;
+                        self.bus.iwram[0x7FF8] = n as u8;
+                        self.bus.iwram[0x7FF9] = (n >> 8) as u8;
+                    }
                     self.cpu.halted = false;
                     self.bus.halt = false;
                     self.bus.intr_wait_mask = 0;

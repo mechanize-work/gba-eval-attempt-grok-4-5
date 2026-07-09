@@ -1,18 +1,13 @@
-//! Meteorain palette / frame diagnostic.
 fn main() {
-    let rom = std::fs::read("dev-roms/meteorain.gba").unwrap();
+    let rom = std::fs::read("dev-roms/another-world.gba").unwrap();
     let mut h = gba_emu::create_gba();
     gba_emu::gba_load_rom(&mut h, &rom);
-    let max: u32 = std::env::args()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(80);
-    for f in 0..max {
+    for f in 0..160u32 {
         gba_emu::gba_run_frame(&mut h);
-        if (9..=13).contains(&f) || (74..=78).contains(&f) || (145..=165).contains(&f) {
-            print!("{}", gba_emu::gba_debug_ppu(&h));
-            println!(" -- f{}", f);
-            println!("  {}", gba_emu::gba_debug_state(&h, f));
+        if f == 0 || f == 10 || f == 50 || f == 100 || f == 150 || f == 155 {
+            println!("f{} WAITCNT={:04X} DISPCNT={:04X} IE={:04X} IME={} PC={:08X}",
+                f, h.0.bus.waitcnt, h.0.bus.ppu.dispcnt, h.0.bus.ie, h.0.bus.ime as u8,
+                h.0.cpu.r[15]);
         }
     }
 }
