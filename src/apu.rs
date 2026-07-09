@@ -502,6 +502,12 @@ impl Apu {
         }
     }
 
+    /// Snap sample clock phase (0..511). Used when a FIFO timer arms so the
+    /// relative timer/output phase is deterministic.
+    pub fn align_sample_phase(&mut self, phase: u32) {
+        self.sample_accum = phase % self.cycles_per_sample.max(1);
+    }
+
     pub fn on_timer_overflow(&mut self, timer: usize, _cb: &mut dyn FnMut(bool, bool)) {
         // FIFO A/B timer select in SOUNDCNT_H
         let a_tm = (self.soundcnt_h >> 10) & 1;

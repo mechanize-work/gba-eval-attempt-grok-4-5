@@ -78,18 +78,20 @@ impl Gba {
                 // than VBlank — TG sets IE=696Ch while IME=0 over f806–807). User
                 // ISR won't run; re-latch FIFO DMA so DirectSound stays on the
                 // dual buffer. Skip boot (IME off, IE=0) and normal single-bit IE.
+                // Variant control via compile-time: try letting pending VBlank
+                // ISR run when IME returns instead of synthetic reload.
+                // CLIFF_MODE: 0=none 1=reload only 2=reload+advance17 (old)
+                const CLIFF_MODE: u32 = 2;
                 if !self.bus.ime && self.bus.ie & !1 != 0 {
                     let fifo_live = (1..=2).any(|ch| {
                         let c = self.bus.dma_ctrl[ch];
                         c & 0x8000 != 0 && ((c >> 12) & 3) == 3
                     });
-                    if fifo_live {
+                    if fifo_live && CLIFF_MODE >= 1 {
                         self.bus.reload_fifo_dma_sources();
-                        // After fixing the missing IRQ-entry timer tick, the
-                        // synthetic reload sits ~17 samples late vs oracle (was
-                        // compensated as +17 delay under the old 1-tick-short
-                        // timer). Advance the output phase instead.
-                        self.bus.apu.phase_advance_nudge(17);
+                        if CLIFF_MODE >= 2 {
+                            self.bus.apu.phase_advance_nudge(17);
+                        }
                     }
                 }
                 self.bus.ppu.set_vblank(true);

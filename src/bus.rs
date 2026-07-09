@@ -1169,6 +1169,14 @@ impl Bus {
             self.tm_sub[i] = 0;
             // Hardware delays 2 cycles after enable before counting.
             self.tm_start_delay[i] = 2;
+            // Align APU sample phase only for anguna-style FIFO timers
+            // (period 924). Global phase snap regresses dual-FIFO titles (TG).
+            if i <= 1 {
+                let period = 0x10000u32 - self.tm_reload[i] as u32;
+                if period == 924 {
+                    self.apu.align_sample_phase(256);
+                }
+            }
             if self.evt_enable {
                 self.evt_log.push(format!(
                     "TMon{} reload={:04X} ctrl={:04X} vc={} cyc={}",
