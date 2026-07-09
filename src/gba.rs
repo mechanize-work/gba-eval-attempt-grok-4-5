@@ -92,7 +92,7 @@ impl Gba {
                         c & 0x8000 != 0 && ((c >> 12) & 3) == 3
                     });
                     if fifo_live {
-                        self.bus.apu.phase_advance_nudge(24);
+                        self.bus.apu.phase_advance_nudge(17);
                     }
                 }
                 self.bus.ppu.set_vblank(true);
