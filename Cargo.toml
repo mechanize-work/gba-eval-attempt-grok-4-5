@@ -589,6 +589,42 @@ name = "ang_fullpeq"
 path = "src/bin/ang_fullpeq.rs"
 
 [[bin]]
+name = "ang_mosbgcnt"
+path = "src/bin/ang_mosbgcnt.rs"
+
+[[bin]]
+name = "ang_mostan2"
+path = "src/bin/ang_mostan2.rs"
+
+[[bin]]
+name = "ang_mospix"
+path = "src/bin/ang_mospix.rs"
+
+[[bin]]
+name = "ang_mostrace3"
+path = "src/bin/ang_mostrace3.rs"
+
+[[bin]]
+name = "ang_mosdelta"
+path = "src/bin/ang_mosdelta.rs"
+
+[[bin]]
+name = "ang_mosfirstop"
+path = "src/bin/ang_mosfirstop.rs"
+
+[[bin]]
+name = "ang_mosinvert"
+path = "src/bin/ang_mosinvert.rs"
+
+[[bin]]
+name = "tg_cliff4"
+path = "src/bin/tg_cliff4.rs"
+
+[[bin]]
+name = "ang_mosformula"
+path = "src/bin/ang_mosformula.rs"
+
+[[bin]]
 name = "ang_sprbg"
 path = "src/bin/ang_sprbg.rs"
 
