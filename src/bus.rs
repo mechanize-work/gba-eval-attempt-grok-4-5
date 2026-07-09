@@ -322,8 +322,10 @@ impl Bus {
                                     {
                                         2
                                     } else if self.boot_phase_cycles >= 280896
-                                        && self.boot_phase_cycles < 280896 * 10 + 0
+                                        && self.boot_phase_cycles < 280896 * 10
                                     {
+                                        // Extra pen frames 1–10 compensates for free BSS
+                                        // zero-fills (else meteorain enables ~2f early).
                                         2
                                     } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
                                         1
@@ -350,7 +352,7 @@ impl Bus {
                                     {
                                         2
                                     } else if self.boot_phase_cycles >= 280896
-                                        && self.boot_phase_cycles < 280896 * 10 + 0
+                                        && self.boot_phase_cycles < 280896 * 10
                                     {
                                         2
                                     } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
