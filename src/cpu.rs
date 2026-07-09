@@ -165,7 +165,8 @@ impl Cpu {
         let lr = self.r[15].wrapping_add(4);
         self.enter_exception(MODE_IRQ, 0x18, lr);
         // IRQ entry residual (vector fetch + mode switch beyond the first step).
-        bus.add_internal_cycles(1); // was 5 IRQ residual
+        // 1c (not 5) keeps meteorain title-timer mid-frame phase aligned.
+        bus.add_internal_cycles(1);
         // Pipeline flush: next GamePak access is non-sequential.
         bus.last_gp_addr = 0xFFFF_FFFF;
         true

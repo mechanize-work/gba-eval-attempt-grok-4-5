@@ -183,6 +183,10 @@ impl Ppu {
         s
     }
 
+    pub fn hblank(&self) -> bool {
+        self.in_hblank
+    }
+
     pub fn set_hblank(&mut self, v: bool) {
         self.in_hblank = v;
     }

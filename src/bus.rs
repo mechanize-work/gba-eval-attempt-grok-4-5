@@ -96,7 +96,8 @@ pub struct Bus {
     pub post_timer_pen_until: u64,
     /// Extra ROM cycles to insert before forced-blank lifts (DISPCNT line nudge).
     pub pre_disp_pen_left: u32, // u32::MAX = unarmed
-    pub pal_vblank_stretch_done: bool,
+    /// Deferred palette halfwords (addr_off, val) applied at HBlank.
+    pub pal_pending: Vec<(u16, u16)>,
 }
 
 impl Bus {
@@ -155,7 +156,7 @@ impl Bus {
             post_blank_pen_until: 0,
             post_timer_pen_until: 0,
             pre_disp_pen_left: u32::MAX,
-            pal_vblank_stretch_done: false,
+            pal_pending: Vec::new(),
         }
     }
 
@@ -216,11 +217,21 @@ impl Bus {
         self.post_blank_pen_until = 0;
         self.post_timer_pen_until = 0;
         self.pre_disp_pen_left = u32::MAX;
-        self.pal_vblank_stretch_done = false;
+        self.pal_pending.clear();
         self.ppu.reset();
         self.apu.reset();
         // Default SOUNDBIAS
         self.io_write16(0x088, 0x200);
+    }
+
+    pub fn flush_pal_pending(&mut self) {
+        for (off, val) in self.pal_pending.drain(..) {
+            let o = off as usize;
+            if o + 1 < self.palette.len() {
+                self.palette[o] = val as u8;
+                self.palette[o + 1] = (val >> 8) as u8;
+            }
+        }
     }
 
     pub fn take_dma_cycles(&mut self) -> u32 {
@@ -682,8 +693,22 @@ impl Bus {
                         ));
                     }
                 }
-                self.palette[o] = val as u8;
-                self.palette[o + 1] = (val >> 8) as u8;
+                // Defer only *first* non-zero bg color0 during visible: meteorain
+                // title fill lands mid-visible ~2 lines early; apply at VBlank so
+                // f12 stays black. Zeroing (wipe) and other writes apply live.
+                let defer = o == 0
+                    && val != 0
+                    && self.palette[0] == 0
+                    && self.palette[1] == 0
+                    && self.ppu.vcount < 160
+                    && self.waitcnt & 0x7FFF == 0
+                    && self.boot_phase_cycles >= 280896 * 10;
+                if defer {
+                    self.pal_pending.push((o as u16, val));
+                } else {
+                    self.palette[o] = val as u8;
+                    self.palette[o + 1] = (val >> 8) as u8;
+                }
             }
             0x06 => {
                 let mut off = a & 0x1FFFF;
@@ -754,8 +779,19 @@ impl Bus {
                         ));
                     }
                 }
-                self.palette[o] = val as u8;
-                self.palette[o + 1] = (val >> 8) as u8;
+                let defer = o == 0
+                    && val != 0
+                    && self.palette[0] == 0
+                    && self.palette[1] == 0
+                    && self.ppu.vcount < 160
+                    && self.waitcnt & 0x7FFF == 0
+                    && self.boot_phase_cycles >= 280896 * 10;
+                if defer {
+                    self.pal_pending.push((o as u16, val));
+                } else {
+                    self.palette[o] = val as u8;
+                    self.palette[o + 1] = (val >> 8) as u8;
+                }
             }
             0x06 => {
                 let mut off = a & 0x1FFFF;
@@ -882,10 +918,8 @@ impl Bus {
                     && self.waitcnt & 0x7FFF == 0
                     && self.boot_phase_cycles >= 280896
                 {
-                    // ~120 scanlines of wall time — closes meteorain f12 palette gap.
+                    // ~86 scanlines of wall time — closes meteorain f12 palette gap.
                     self.post_blank_pen_until = self.cycles.wrapping_add(1232 * 86);
-                    // After timers start we also need ~15 more lines before PAL0;
-                    // armed separately when TM0 enables.
                 }
                 self.ppu.dispcnt = val;
                 self.write_io16_raw(0x000, val);

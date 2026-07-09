@@ -66,19 +66,25 @@ impl Gba {
             // VBlank start at line 160
             if line == VISIBLE_LINES {
                 self.bus.ppu.set_vblank(true);
+                // Apply palette writes that landed mid-visible (see bus palette defer).
+                self.bus.flush_pal_pending();
                 if self.bus.ppu.dispstat_w & 0x08 != 0 {
                     self.bus.request_irq(1 << 0);
                 }
                 self.bus.dma_on_vblank();
             }
 
-            // Render with state latched at line start (dot 0). Mid-line palette
-            // / VRAM writes then apply from the next scanline — matches the
-            // common full-line renderer model and keeps meteorain's late-line
-            // palette fill off the current frame.
+            // Latch scanline after `draw_at` cycles of the line.
             let hdraw = HBLANK_START as u64;
-            self.render_line(line);
-            self.run_until(line_base + hdraw);
+            let draw_at = 1006u64;
+            if draw_at < hdraw {
+                self.run_until(line_base + draw_at);
+                self.render_line(line);
+                self.run_until(line_base + hdraw);
+            } else {
+                self.run_until(line_base + hdraw);
+                self.render_line(line);
+            }
 
             // HBlank
             self.bus.ppu.set_hblank(true);
