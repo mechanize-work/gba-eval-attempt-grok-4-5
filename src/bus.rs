@@ -245,11 +245,9 @@ impl Bus {
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM HW is 3/6. Large STMIA BSS clears dominate early boot.
-                // Reference finishes a full 256KiB zero-fill in frame 0 (anguna);
-                // real 6c/word cannot. Free word writes of *zero* for the first
-                // frame only — non-zero stores (ROM→EWRAM copies) stay at 1c so
-                // meteorain's .data copy is not also accelerated into overshoot.
+                // EWRAM HW is 3/6. Free word *zero* writes in f0 so crt0 BSS clear
+                // of 256KiB finishes in time (anguna). Other f0 accesses stay 1c;
+                // after f0 restore real 3/6. Meteorain compensation is via ROM pen.
                 let fast = self.boot_phase_cycles < 280896;
                 match width {
                     4 => {
@@ -306,7 +304,7 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 4;
                             }
-                            if self.boot_phase_cycles < 180000 {
+                            if self.boot_phase_cycles < 280896 {
                                 2
                             } else {
                                 // Default WAITCNT (0) games under-account I/pipeline
@@ -321,6 +319,10 @@ impl Bus {
                                     if self.boot_phase_cycles >= 280896 * 95
                                         && self.boot_phase_cycles < 280896 * 140
                                         && (self.boot_phase_cycles & 3) == 0
+                                    {
+                                        2
+                                    } else if self.boot_phase_cycles >= 280896
+                                        && self.boot_phase_cycles < 280896 * 10 + 0
                                     {
                                         2
                                     } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
@@ -338,13 +340,17 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 8;
                             }
-                            if self.boot_phase_cycles < 180000 {
+                            if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
                                 let pen = if self.waitcnt & 0x7FFF == 0 {
                                     if self.boot_phase_cycles >= 280896 * 95
                                         && self.boot_phase_cycles < 280896 * 140
                                         && (self.boot_phase_cycles & 3) == 0
+                                    {
+                                        2
+                                    } else if self.boot_phase_cycles >= 280896
+                                        && self.boot_phase_cycles < 280896 * 10 + 0
                                     {
                                         2
                                     } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
