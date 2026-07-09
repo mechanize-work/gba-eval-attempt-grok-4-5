@@ -199,3 +199,7 @@ path = "src/bin/ang_bg1.rs"
 [[bin]]
 name = "ang_bg2g"
 path = "src/bin/ang_bg2g.rs"
+
+[[bin]]
+name = "ang_lyr691"
+path = "src/bin/ang_lyr691.rs"
