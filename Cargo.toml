@@ -407,3 +407,35 @@ path = "src/bin/ang_pixprobe.rs"
 [[bin]]
 name = "ang_iotrace"
 path = "src/bin/ang_iotrace.rs"
+
+[[bin]]
+name = "ang_freshcmp"
+path = "src/bin/ang_freshcmp.rs"
+
+[[bin]]
+name = "ang_divscan"
+path = "src/bin/ang_divscan.rs"
+
+[[bin]]
+name = "ang_f153"
+path = "src/bin/ang_f153.rs"
+
+[[bin]]
+name = "ang_startfade"
+path = "src/bin/ang_startfade.rs"
+
+[[bin]]
+name = "ang_startdelay"
+path = "src/bin/ang_startdelay.rs"
+
+[[bin]]
+name = "ang_fixpeq"
+path = "src/bin/ang_fixpeq.rs"
+
+[[bin]]
+name = "ang_paldiff"
+path = "src/bin/ang_paldiff.rs"
+
+[[bin]]
+name = "ang_bldmos"
+path = "src/bin/ang_bldmos.rs"
