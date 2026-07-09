@@ -85,10 +85,11 @@ impl Gba {
                     });
                     if fifo_live {
                         self.bus.reload_fifo_dma_sources();
-                        // Output phase still runs ~17 samples early on the next
-                        // phrase (half a FIFO burst at the 32kHz out clock after
-                        // the synthetic vs real ISR timing gap). Stretch delay.
-                        self.bus.apu.phase_delay_nudge(17);
+                        // After fixing the missing IRQ-entry timer tick, the
+                        // synthetic reload sits ~17 samples late vs oracle (was
+                        // compensated as +17 delay under the old 1-tick-short
+                        // timer). Advance the output phase instead.
+                        self.bus.apu.phase_advance_nudge(17);
                     }
                 }
                 self.bus.ppu.set_vblank(true);

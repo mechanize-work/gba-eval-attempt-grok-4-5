@@ -560,6 +560,29 @@ impl Apu {
         }
     }
 
+    /// Shrink the output delay by `n` samples by discarding held pairs (not
+    /// emitting them) so subsequent output jumps forward by `n`. Counterpart
+    /// to phase_delay_nudge when the synthetic IME-off FIFO reload is late.
+    pub fn phase_advance_nudge(&mut self, n: usize) {
+        if n == 0 || self.phase_nudged {
+            return;
+        }
+        self.phase_nudged = true;
+        let n = n.min(self.out_delay_target.saturating_sub(1));
+        self.out_delay_target = self.out_delay_target.saturating_sub(n);
+        for _ in 0..n {
+            let filled = self.out_delay.len().saturating_sub(self.out_delay_r);
+            if filled < 2 {
+                break;
+            }
+            self.out_delay_r += 2;
+        }
+        if self.out_delay_r > 4096 {
+            self.out_delay.drain(..self.out_delay_r);
+            self.out_delay_r = 0;
+        }
+    }
+
     /// Recompute mixer target after FIFO pop or PSG change; records period for lerp.
     pub fn capture_pcm(&mut self) {
         let (l, r) = self.mix_raw();

@@ -222,6 +222,7 @@ impl Bus {
         self.last_bios_read = 0;
         self.open_bus = 0;
         self.cycles = 0;
+        self.timer_tick_cycles = 0;
         self.last_access_cycles = 1;
         self.boot_phase_cycles = 0;
         self.key_irq_state = false;
