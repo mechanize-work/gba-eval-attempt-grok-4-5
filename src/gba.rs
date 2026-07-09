@@ -9,6 +9,13 @@ pub struct Gba {
     pub bus: Bus,
     pub audio_out: Vec<i16>,
     pub audio_pairs: usize,
+    /// Nominal frame index from reset. Line/frame cycle targets are absolute
+    /// (`frame_idx * CYCLES_PER_FRAME + line * CPS`), not rebased to
+    /// `bus.cycles`. Large atomic DMA near a frame edge can overshoot the
+    /// nominal end; the next frame absorbs that overshoot by skipping early
+    /// line budgets instead of permanently extending the wall clock (which
+    /// injected ~100k extra APU cycles on anguna deep play and wrecked phase).
+    pub frame_idx: u64,
 }
 
 impl Gba {
@@ -18,6 +25,7 @@ impl Gba {
             bus: Bus::new(),
             audio_out: Vec::with_capacity(2048),
             audio_pairs: 0,
+            frame_idx: 0,
         }
     }
 
@@ -34,6 +42,7 @@ impl Gba {
         self.cpu.cpsr = crate::cpu::MODE_SYS | (1 << 7) | (1 << 6); // SYS, I, F
         self.audio_out.clear();
         self.audio_pairs = 0;
+        self.frame_idx = 0;
         self.bus.ppu.latch_affine_at_vblank_end();
     }
 
@@ -42,12 +51,15 @@ impl Gba {
     }
 
     pub fn run_frame(&mut self) {
-        // Absolute cycle targets from frame start so instruction overshoot on one
-        // scanline boundary is absorbed by the next — per-chunk budgets were
-        // giving the CPU ~2k extra cycles/frame and pulling mid-frame events early.
-        let frame_start = self.bus.cycles;
+        // Absolute epoch targets from reset so instruction/DMA overshoot on one
+        // scanline or frame boundary is absorbed by the next — per-chunk and
+        // per-frame rebasing were giving permanent extra wall-clock (and APU
+        // samples) after large ROM→VRAM DMA on anguna.
         const CPS: u64 = CYCLES_PER_SCANLINE as u64;
         const FRAME_CYCLES: u64 = CPS * TOTAL_LINES as u64;
+        let frame_idx = self.frame_idx;
+        let frame_start = frame_idx * FRAME_CYCLES;
+        self.frame_idx = frame_idx + 1;
 
         self.bus.ppu.latch_affine_at_vblank_end();
         self.bus.ppu.set_vblank(false);
@@ -116,13 +128,8 @@ impl Gba {
             self.run_until(line_base + CPS);
         }
 
-        // Snap any residual overshoot into the next frame's start baseline only;
-        // do not execute extra work past the frame boundary.
-        let _ = frame_start + FRAME_CYCLES;
-
         // Meteorain title wipe / post-title clear framebuffer nudges (mid-line
         // residuals after IntrWait mask-wake). See nudge_* methods.
-        let frame_idx = frame_start / 280896;
         self.nudge_title_wipe_frontier(frame_idx);
         self.nudge_post_title_clear(frame_idx);
 
