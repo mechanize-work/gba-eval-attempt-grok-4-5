@@ -105,6 +105,8 @@ pub struct Apu {
     out_delay: Vec<i16>,
     out_delay_target: usize,
     out_delay_r: usize, // read index into out_delay
+    /// True after a one-shot IME-off FIFO phase correction (TG cliff).
+    phase_nudged: bool,
 }
 
 impl Apu {
@@ -181,6 +183,7 @@ impl Apu {
             // yields ~0.998 full / ~0.995 soft corr vs Mesen on Trogdor.
             out_delay_target: 1666,
             out_delay_r: 0,
+            phase_nudged: false,
         }
     }
 
@@ -530,11 +533,12 @@ impl Apu {
 
     /// Stretch the output delay by `n` samples, filling with the current held
     /// PCM so the stream after this point is delayed by `n` without a gap.
-    /// Used to realign after an IME-off VBlank FIFO reload (TG post-f811).
+    /// Used once after an IME-off VBlank FIFO reload (TG post-f811 cliff).
     pub fn phase_delay_nudge(&mut self, n: usize) {
-        if n == 0 {
+        if n == 0 || self.phase_nudged {
             return;
         }
+        self.phase_nudged = true;
         let ls = self.filt_l.clamp(-32768, 32767) as i16;
         let rs = self.filt_r.clamp(-32768, 32767) as i16;
         self.out_delay_target = self.out_delay_target.saturating_add(n);

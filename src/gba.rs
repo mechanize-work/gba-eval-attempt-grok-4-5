@@ -85,8 +85,9 @@ impl Gba {
                     });
                     if fifo_live {
                         self.bus.reload_fifo_dma_sources();
-                        // Synthetic reload still leaves a ~17-sample early phase
-                        // on the following phrase vs oracle; stretch out_delay.
+                        // Output phase still runs ~17 samples early on the next
+                        // phrase (half a FIFO burst at the 32kHz out clock after
+                        // the synthetic vs real ISR timing gap). Stretch delay.
                         self.bus.apu.phase_delay_nudge(17);
                     }
                 }
