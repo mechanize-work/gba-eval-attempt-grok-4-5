@@ -79,3 +79,11 @@ path = "src/bin/ang_auto2.rs"
 [[bin]]
 name = "ang_keypath"
 path = "src/bin/ang_keypath.rs"
+
+[[bin]]
+name = "ang_auto_vid"
+path = "src/bin/ang_auto_vid.rs"
+
+[[bin]]
+name = "ang_startdiff"
+path = "src/bin/ang_startdiff.rs"
