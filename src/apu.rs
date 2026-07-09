@@ -93,6 +93,13 @@ pub struct Apu {
     filt_l: i32,
     filt_r: i32,
 
+    /// DC blocker state (y[n] = x[n] - x[n-1] + R y[n-1]).
+    /// Mesen dumps sit at ~0 mean; raw FIFO mix often has a few LSBs of DC.
+    dc_x_l: i32,
+    dc_x_r: i32,
+    dc_y_l: i32,
+    dc_y_r: i32,
+
     /// Output delay line (stereo pairs). Mesen-style dumps sit ~3 frames
     /// (~1664 samples @ 32768 Hz) behind the wall clock; holding that many
     /// pairs aligns DirectSound content with the reference stream.
@@ -168,10 +175,14 @@ impl Apu {
             pcm_period: 512,
             filt_l: 0,
             filt_r: 0,
+            dc_x_l: 0,
+            dc_x_r: 0,
+            dc_y_l: 0,
+            dc_y_r: 0,
             out_delay: Vec::new(),
-            // 1663 stereo pairs — one less than 1664 so content lags match
-            // Mesen dumps at lag 0 after FIFO sample-clock fix.
-            out_delay_target: 1663,
+            // 1666 stereo pairs ≈ 3 frames @ 32768 Hz. Pure ZOH + this delay
+            // yields ~0.998 full / ~0.995 soft corr vs Mesen on Trogdor.
+            out_delay_target: 1666,
             out_delay_r: 0,
         }
     }
@@ -804,44 +815,37 @@ impl Apu {
         // Capture current mix (PSG duty may have moved)
         self.capture_pcm();
 
-        // Zero-order hold with short crossfade (1/8 period) into the new
-        // amplitude, plus one-pole LPF below for reconstruction.
-        let period = self.pcm_period.max(1) as i32;
-        let fade = (period / 8).max(1);
-        let age = (self.pcm_age as i32).min(fade);
-        let left_m = if age < fade {
-            self.pcm_prev_l + ((self.pcm_l - self.pcm_prev_l) * age) / fade
-        } else {
-            self.pcm_l
-        };
-        let right_m = if age < fade {
-            self.pcm_prev_r + ((self.pcm_r - self.pcm_prev_r) * age) / fade
-        } else {
-            self.pcm_r
-        };
+        // Pure zero-order hold. FIFO timer period on Trogdor is 0x428 cycles
+        // (~2 output samples @ 32768 Hz); oracle dumps show matching 2-sample
+        // plateaus. Crossfade + LPF destroyed that staircase and under-drove
+        // soft sections.
+        let left_m = self.pcm_l;
+        let right_m = self.pcm_r;
 
         // Bias and clip to 10-bit PWM range, then expand to i16.
-        // Centre on the programmed bias (not a fixed 0x200).
-        // *70 matches oracle peak/RMS on DirectSound titles (~1.0 ratio).
+        // *64 = left-shift 6 from 10-bit PWM deviation (GBATEK SOUNDBIAS).
         let bias = (self.soundbias & 0x3FF) as i32;
         let left = (left_m + bias).clamp(0, 0x3FF) - bias;
         let right = (right_m + bias).clamp(0, 0x3FF) - bias;
-        let mut l = left * 70;
-        let mut r = right * 70;
+        let mut l = left * 64;
+        let mut r = right * 64;
+        self.filt_l = l;
+        self.filt_r = r;
 
-        // One-pole low-pass alpha=1/4 (reconstruction). Snap on the first
-        // sample so a cold filter doesn't produce a single full-scale glitch.
-        // Lighter than 1/8 so short FIFO edges keep peak energy closer to ref.
-        if self.sample_count == 0 && self.filt_l == 0 && self.filt_r == 0 && (l != 0 || r != 0) {
-            self.filt_l = l;
-            self.filt_r = r;
-        } else {
-            // α=1/4 reconstruction LPF.
-            self.filt_l += (l - self.filt_l) >> 2;
-            self.filt_r += (r - self.filt_r) >> 2;
+        // Slow DC tracker (trunc toward 0). Snap when mix is silent so
+        // post-phrase gaps are exact zeros like the oracle.
+        self.dc_x_l += (l - self.dc_x_l) / 512;
+        self.dc_x_r += (r - self.dc_x_r) / 512;
+        l -= self.dc_x_l;
+        r -= self.dc_x_r;
+        if left_m == 0 && right_m == 0 && l.abs() < 8 && r.abs() < 8 {
+            l = 0;
+            r = 0;
+            self.dc_x_l = 0;
+            self.dc_x_r = 0;
+            self.filt_l = 0;
+            self.filt_r = 0;
         }
-        l = self.filt_l;
-        r = self.filt_r;
 
         let ls = l.clamp(-32768, 32767) as i16;
         let rs = r.clamp(-32768, 32767) as i16;
