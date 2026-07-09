@@ -118,7 +118,9 @@ pub struct Bus {
     pub trace_lo: u32,
     pub trace_hi: u32,
     pub trace_io_bld: bool,
+    pub trace_vram: bool,
 }
+
 
 
 
@@ -191,6 +193,7 @@ impl Bus {
             trace_lo: 0,
             trace_hi: 0,
             trace_io_bld: false,
+            trace_vram: false,
         }
     }
 
@@ -831,6 +834,12 @@ impl Bus {
                     off = 0x10000 + (off & 0x7FFF);
                 }
                 let o = off as usize;
+                if self.trace_vram && self.ppu.vcount < 160 {
+                    self.evt_log.push(format!(
+                        "VRAM w16 @{:05X}={:04X} vc={} cyc={} pc={:08X}",
+                        o, val, self.ppu.vcount, self.cycles, self.debug_pc
+                    ));
+                }
                 if o + 1 < VRAM_SIZE {
                     self.vram[o] = val as u8;
                     self.vram[o + 1] = (val >> 8) as u8;
@@ -943,6 +952,12 @@ impl Bus {
                     off = 0x10000 + (off & 0x7FFF);
                 }
                 let o = off as usize;
+                if self.trace_vram && self.ppu.vcount < 160 {
+                    self.evt_log.push(format!(
+                        "VRAM w16 @{:05X}={:04X} vc={} cyc={} pc={:08X}",
+                        o, val, self.ppu.vcount, self.cycles, self.debug_pc
+                    ));
+                }
                 if o + 1 < VRAM_SIZE {
                     self.vram[o] = val as u8;
                     self.vram[o + 1] = (val >> 8) as u8;
@@ -1077,18 +1092,30 @@ impl Bus {
                 self.write_io16_raw(0x004, val);
             }
             0x008 => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!("BGCNT0 {:04X}->{:04X} vc={}", self.ppu.bgcnt[0], val, self.ppu.vcount));
+                }
                 self.ppu.bgcnt[0] = val;
                 self.write_io16_raw(0x008, val);
             }
             0x00A => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!("BGCNT1 {:04X}->{:04X} vc={}", self.ppu.bgcnt[1], val, self.ppu.vcount));
+                }
                 self.ppu.bgcnt[1] = val;
                 self.write_io16_raw(0x00A, val);
             }
             0x00C => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!("BGCNT2 {:04X}->{:04X} vc={}", self.ppu.bgcnt[2], val, self.ppu.vcount));
+                }
                 self.ppu.bgcnt[2] = val;
                 self.write_io16_raw(0x00C, val);
             }
             0x00E => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!("BGCNT3 {:04X}->{:04X} vc={}", self.ppu.bgcnt[3], val, self.ppu.vcount));
+                }
                 self.ppu.bgcnt[3] = val;
                 self.write_io16_raw(0x00E, val);
             }

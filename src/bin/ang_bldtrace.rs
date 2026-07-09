@@ -19,7 +19,7 @@ fn main() {
         let _ = gba_emu::gba_take_audio(&mut h);
         if f >= 688 && f <= 700 {
             let logs: Vec<_> = h.0.bus.evt_log.iter().filter(|e|
-                e.starts_with("MOS")||e.starts_with("BLD")
+                e.starts_with("MOS")||e.starts_with("BLD")||e.starts_with("BG")
             ).cloned().collect();
             if !logs.is_empty() {
                 println!("=== f{} ===", f);

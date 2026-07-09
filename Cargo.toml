@@ -347,3 +347,39 @@ path = "src/bin/ang_mosforce.rs"
 [[bin]]
 name = "ang_bldtrace"
 path = "src/bin/ang_bldtrace.rs"
+
+[[bin]]
+name = "ang_bldexp"
+path = "src/bin/ang_bldexp.rs"
+
+[[bin]]
+name = "ang_bg3full"
+path = "src/bin/ang_bg3full.rs"
+
+[[bin]]
+name = "ang_bg2full"
+path = "src/bin/ang_bg2full.rs"
+
+[[bin]]
+name = "ang_mosaxes"
+path = "src/bin/ang_mosaxes.rs"
+
+[[bin]]
+name = "ang_mosres"
+path = "src/bin/ang_mosres.rs"
+
+[[bin]]
+name = "ang_missing"
+path = "src/bin/ang_missing.rs"
+
+[[bin]]
+name = "ang_sample"
+path = "src/bin/ang_sample.rs"
+
+[[bin]]
+name = "ang_vramline"
+path = "src/bin/ang_vramline.rs"
+
+[[bin]]
+name = "ang_mosseq"
+path = "src/bin/ang_mosseq.rs"
