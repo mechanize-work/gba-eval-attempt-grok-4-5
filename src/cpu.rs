@@ -191,7 +191,7 @@ impl Cpu {
         // After ~3 frames, while WAITCNT is still default, pad multi-cycle ops
         // by +1 (missing pipeline slots). Trogdor programs WAITCNT at f3 so it
         // never hits this; Meteorain keeps WAITCNT=0 and needs the pad.
-        if bus.boot_phase_cycles >= 280896 * 3
+        if bus.boot_phase_cycles >= 280896 * 4
             && bus.waitcnt & 0x7FFF == 0
             && _logical >= 2
         {
@@ -1237,7 +1237,7 @@ impl Cpu {
                 let addr = self.r[rb].wrapping_add(imm);
                 if load {
                     self.r[rd] = bus.read8(addr) as u32;
-                    if bus.boot_phase_cycles >= 280896 * 3 && bus.waitcnt & 0x7FFF == 0 {
+                    if bus.boot_phase_cycles >= 280896 * 4 && bus.waitcnt & 0x7FFF == 0 {
                         bus.add_internal_cycles(1);
                     }
                 } else {
@@ -1247,7 +1247,7 @@ impl Cpu {
                 let addr = self.r[rb].wrapping_add(imm << 2);
                 if load {
                     self.r[rd] = bus.read32(addr);
-                    if bus.boot_phase_cycles >= 280896 * 3 && bus.waitcnt & 0x7FFF == 0 {
+                    if bus.boot_phase_cycles >= 280896 * 4 && bus.waitcnt & 0x7FFF == 0 {
                         bus.add_internal_cycles(1);
                     }
                 } else {
