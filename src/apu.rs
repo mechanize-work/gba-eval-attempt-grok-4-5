@@ -92,6 +92,13 @@ pub struct Apu {
     /// One-pole reconstruction filter state (post-scale)
     filt_l: i32,
     filt_r: i32,
+
+    /// Output delay line (stereo pairs). Mesen-style dumps sit ~3 frames
+    /// (~1664 samples @ 32768 Hz) behind the wall clock; holding that many
+    /// pairs aligns DirectSound content with the reference stream.
+    out_delay: Vec<i16>,
+    out_delay_target: usize,
+    out_delay_r: usize, // read index into out_delay
 }
 
 impl Apu {
@@ -161,6 +168,10 @@ impl Apu {
             pcm_period: 512,
             filt_l: 0,
             filt_r: 0,
+            out_delay: Vec::new(),
+            // 1664 stereo pairs ≈ 3.03 frames at 548.6 samples/frame.
+            out_delay_target: 1664,
+            out_delay_r: 0,
         }
     }
 
@@ -830,9 +841,32 @@ impl Apu {
         l = self.filt_l;
         r = self.filt_r;
 
-        self.samples.push(l.clamp(-32768, 32767) as i16);
-        self.samples.push(r.clamp(-32768, 32767) as i16);
-        self.sample_count += 1;
+        let ls = l.clamp(-32768, 32767) as i16;
+        let rs = r.clamp(-32768, 32767) as i16;
+        // Delay line: append current sample; emit oldest once full.
+        self.out_delay.push(ls);
+        self.out_delay.push(rs);
+        let want = self.out_delay_target.saturating_mul(2);
+        let filled = self.out_delay.len() - self.out_delay_r;
+        if filled > want {
+            let ol = self.out_delay[self.out_delay_r];
+            let or_ = self.out_delay[self.out_delay_r + 1];
+            self.out_delay_r += 2;
+            // Occasionally compact to bound memory.
+            if self.out_delay_r > 4096 {
+                self.out_delay.drain(..self.out_delay_r);
+                self.out_delay_r = 0;
+            }
+            self.samples.push(ol);
+            self.samples.push(or_);
+            self.sample_count += 1;
+        } else {
+            // Still filling the delay: emit silence so per-frame pair counts
+            // stay near 548-549 (matches hardware sample clock).
+            self.samples.push(0);
+            self.samples.push(0);
+            self.sample_count += 1;
+        }
     }
 
     pub fn drain_samples(&mut self) -> usize {

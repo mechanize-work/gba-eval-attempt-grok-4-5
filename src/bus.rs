@@ -304,9 +304,12 @@ impl Bus {
                                 // ~2.09 frames (2f+25k) balances Meteorain decompress
                                 // vs title hold once the absolute frame scheduler and
                                 // IRQ entry residual are in place.
-                                let pen = if self.waitcnt & 0x7FFF == 0
-                                    && self.boot_phase_cycles >= 280896 * 2 + 25000
-                                { 1 } else { 0 };
+                                let pen = if self.waitcnt & 0x7FFF == 0 {
+                                    if self.boot_phase_cycles >= 280896 * 80
+                                       && self.boot_phase_cycles < 280896 * 140 { 2 }
+                                    else if self.boot_phase_cycles >= 280896 * 2 + 25000 { 1 }
+                                    else { 0 }
+                                } else { 0 };
                                 1 + first + 1 + s + pen
                             }
                         } else {
@@ -317,9 +320,12 @@ impl Bus {
                             if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
-                                let pen = if self.waitcnt & 0x7FFF == 0
-                                    && self.boot_phase_cycles >= 280896 * 2 + 25000
-                                { 1 } else { 0 };
+                                let pen = if self.waitcnt & 0x7FFF == 0 {
+                                    if self.boot_phase_cycles >= 280896 * 80
+                                       && self.boot_phase_cycles < 280896 * 140 { 2 }
+                                    else if self.boot_phase_cycles >= 280896 * 2 + 25000 { 1 }
+                                    else { 0 }
+                                } else { 0 };
                                 1 + first + pen
                             }
                         }

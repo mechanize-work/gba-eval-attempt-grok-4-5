@@ -1494,6 +1494,7 @@ impl Cpu {
                 self.set_nz(r);
             }
             0x2 | 0x3 | 0x4 | 0x7 => {
+                // LSL/LSR/ASR/ROR Rd,Rs: shift by register → 1S+1I
                 let st = match opc {
                     0x2 => 0,
                     0x3 => 1,
@@ -1507,6 +1508,7 @@ impl Cpu {
                 if c {
                     self.cpsr |= C;
                 }
+                return 2;
             }
             0x5 => {
                 let ci = (self.cpsr & C != 0) as u32;
