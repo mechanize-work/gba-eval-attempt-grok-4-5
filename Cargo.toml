@@ -479,3 +479,55 @@ path = "src/bin/ang_force1d.rs"
 [[bin]]
 name = "ang_sprpix"
 path = "src/bin/ang_sprpix.rs"
+
+[[bin]]
+name = "ang_pal762"
+path = "src/bin/ang_pal762.rs"
+
+[[bin]]
+name = "ang_tilehunt"
+path = "src/bin/ang_tilehunt.rs"
+
+[[bin]]
+name = "ang_atktime"
+path = "src/bin/ang_atktime.rs"
+
+[[bin]]
+name = "ang_noa"
+path = "src/bin/ang_noa.rs"
+
+[[bin]]
+name = "ang_posta"
+path = "src/bin/ang_posta.rs"
+
+[[bin]]
+name = "ang_mosfresh"
+path = "src/bin/ang_mosfresh.rs"
+
+[[bin]]
+name = "ang_mostrys"
+path = "src/bin/ang_mostrys.rs"
+
+[[bin]]
+name = "ang_moswhy"
+path = "src/bin/ang_moswhy.rs"
+
+[[bin]]
+name = "ang_mosrer"
+path = "src/bin/ang_mosrer.rs"
+
+[[bin]]
+name = "ang_mostrace2"
+path = "src/bin/ang_mostrace2.rs"
+
+[[bin]]
+name = "ang_moslayer"
+path = "src/bin/ang_moslayer.rs"
+
+[[bin]]
+name = "ang_vram691"
+path = "src/bin/ang_vram691.rs"
+
+[[bin]]
+name = "ang_mosphase"
+path = "src/bin/ang_mosphase.rs"
