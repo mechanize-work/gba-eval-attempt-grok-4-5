@@ -307,3 +307,43 @@ path = "src/bin/ang_w0494.rs"
 [[bin]]
 name = "ang_shfill"
 path = "src/bin/ang_shfill.rs"
+
+[[bin]]
+name = "ang_shfill2"
+path = "src/bin/ang_shfill2.rs"
+
+[[bin]]
+name = "ang_memcpy"
+path = "src/bin/ang_memcpy.rs"
+
+[[bin]]
+name = "ang_biosfix"
+path = "src/bin/ang_biosfix.rs"
+
+[[bin]]
+name = "ang_regress"
+path = "src/bin/ang_regress.rs"
+
+[[bin]]
+name = "multi_smoke"
+path = "src/bin/multi_smoke.rs"
+
+[[bin]]
+name = "ang_aud250"
+path = "src/bin/ang_aud250.rs"
+
+[[bin]]
+name = "ang_postfull"
+path = "src/bin/ang_postfull.rs"
+
+[[bin]]
+name = "ang_mos691"
+path = "src/bin/ang_mos691.rs"
+
+[[bin]]
+name = "ang_mosforce"
+path = "src/bin/ang_mosforce.rs"
+
+[[bin]]
+name = "ang_bldtrace"
+path = "src/bin/ang_bldtrace.rs"

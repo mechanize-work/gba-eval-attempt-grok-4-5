@@ -173,6 +173,19 @@ impl Cpu {
 
     pub fn step(&mut self, bus: &mut Bus) -> u32 {
         bus.debug_pc = self.r[15];
+        // anguna: memcpy entry — log when dest is OAM shadow
+        if bus.trace_shadow && self.r[15] == 0x080138FC {
+            let dst = self.r[0];
+            let src = self.r[1];
+            let n = self.r[2];
+            let d = dst & 0x7FFF;
+            if d >= 0x1E94 && d < 0x2294 {
+                bus.evt_log.push(format!(
+                    "MEMCPY dst={:08X} src={:08X} n={} pc={:08X} lr={:08X} vc={} cyc={}",
+                    dst, src, n, self.r[15], self.r[14], bus.ppu.vcount, bus.cycles
+                ));
+            }
+        }
         if self.halted {
             // IntrWait completion is owned by Gba::run_until (BIOS-flag wait +
             // forced IRQ). Plain Halt wakes on any IE&IF.

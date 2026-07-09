@@ -117,7 +117,9 @@ pub struct Bus {
     pub trace_shadow: bool,
     pub trace_lo: u32,
     pub trace_hi: u32,
+    pub trace_io_bld: bool,
 }
+
 
 
 
@@ -188,6 +190,7 @@ impl Bus {
             trace_shadow: false,
             trace_lo: 0,
             trace_hi: 0,
+            trace_io_bld: false,
         }
     }
 
@@ -626,12 +629,27 @@ impl Bus {
         match a >> 24 {
             0x00 => {
                 if a < 0x4000 {
-                    // BIOS only readable while executing from BIOS; otherwise last BIOS fetch
-                    // (caller should gate via last_bios_read). We always allow and update latch
-                    // when reading BIOS — accurate gating needs PC from CPU. Approximate:
-                    let v = self.bios[a as usize];
-                    // update latch on aligned halfword groups
-                    v
+                    // GBATEK: BIOS is only readable while the PC is in BIOS.
+                    // Otherwise reads return the most recent successfully fetched
+                    // BIOS opcode (latched in last_bios_read). debug_pc is the
+                    // address of the instruction currently executing (set each
+                    // CPU step). DMA inherits the stalled CPU PC — correct.
+                    let in_bios = self.debug_pc < 0x4000;
+                    if in_bios {
+                        let v = self.bios[a as usize];
+                        let base = (a & !3) as usize;
+                        if base + 3 < self.bios.len() {
+                            self.last_bios_read = u32::from_le_bytes([
+                                self.bios[base],
+                                self.bios[base + 1],
+                                self.bios[base + 2],
+                                self.bios[base + 3],
+                            ]);
+                        }
+                        v
+                    } else {
+                        (self.last_bios_read >> ((a & 3) * 8)) as u8
+                    }
                 } else {
                     (self.open_bus >> ((a & 3) * 8)) as u8
                 }
@@ -671,7 +689,20 @@ impl Bus {
         let a = addr;
         match a >> 24 {
             0x02 => self.ewram[(a & 0x3FFFF) as usize] = val,
-            0x03 => self.iwram[(a & 0x7FFF) as usize] = val,
+            0x03 => {
+                let o = (a & 0x7FFF) as usize;
+                if self.trace_shadow {
+                    let lo = (self.trace_lo & 0x7FFF) as usize;
+                    let hi = (self.trace_hi & 0x7FFF) as usize;
+                    if o >= lo && o < hi {
+                        self.evt_log.push(format!(
+                            "WSH8 a={:08X} v={:02X} pc={:08X} vc={} cyc={}",
+                            a, val, self.debug_pc, self.ppu.vcount, self.cycles
+                        ));
+                    }
+                }
+                self.iwram[o] = val;
+            }
             0x04 => self.io_write8(a & 0x3FF, val),
             0x05 => {
                 // 8-bit writes to palette duplicate to both bytes of halfword
@@ -735,11 +766,16 @@ impl Bus {
                         a, self.debug_pc, self.ppu.vcount, self.cycles
                     ));
                 }
-                if self.trace_shadow && a >= self.trace_lo && a < self.trace_hi {
-                    self.evt_log.push(format!(
-                        "WSH a={:08X} v={:04X} pc={:08X} vc={} cyc={}",
-                        a, val, self.debug_pc, self.ppu.vcount, self.cycles
-                    ));
+                if self.trace_shadow {
+                    let off = a & 0x7FFF;
+                    let lo = self.trace_lo & 0x7FFF;
+                    let hi = self.trace_hi & 0x7FFF;
+                    if off >= lo && off < hi {
+                        self.evt_log.push(format!(
+                            "WSH a={:08X} v={:04X} pc={:08X} vc={} cyc={}",
+                            a, val, self.debug_pc, self.ppu.vcount, self.cycles
+                        ));
+                    }
                 }
                 self.iwram[o] = val as u8;
                 self.iwram[o + 1] = (val >> 8) as u8;
@@ -849,11 +885,16 @@ impl Bus {
                         a, self.debug_pc, self.ppu.vcount, self.cycles
                     ));
                 }
-                if self.trace_shadow && a >= self.trace_lo && a < self.trace_hi {
-                    self.evt_log.push(format!(
-                        "WSH a={:08X} v={:04X} pc={:08X} vc={} cyc={}",
-                        a, val, self.debug_pc, self.ppu.vcount, self.cycles
-                    ));
+                if self.trace_shadow {
+                    let off = a & 0x7FFF;
+                    let lo = self.trace_lo & 0x7FFF;
+                    let hi = self.trace_hi & 0x7FFF;
+                    if off >= lo && off < hi {
+                        self.evt_log.push(format!(
+                            "WSH a={:08X} v={:04X} pc={:08X} vc={} cyc={}",
+                            a, val, self.debug_pc, self.ppu.vcount, self.cycles
+                        ));
+                    }
                 }
                 self.iwram[o] = val as u8;
                 self.iwram[o + 1] = (val >> 8) as u8;
@@ -1111,16 +1152,44 @@ impl Bus {
                 self.ppu.winout = val;
                 self.write_io16_raw(0x04A, val);
             }
-            0x04C => self.ppu.mosaic = val,
+            0x04C => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!(
+                        "MOS {:04X}->{:04X} vc={} cyc={}",
+                        self.ppu.mosaic, val, self.ppu.vcount, self.cycles
+                    ));
+                }
+                self.ppu.mosaic = val;
+            }
             0x050 => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!(
+                        "BLDCNT {:04X}->{:04X} vc={} cyc={}",
+                        self.ppu.bldcnt, val, self.ppu.vcount, self.cycles
+                    ));
+                }
                 self.ppu.bldcnt = val;
                 self.write_io16_raw(0x050, val);
             }
             0x052 => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!(
+                        "BLDALPHA {:04X}->{:04X} vc={} cyc={}",
+                        self.ppu.bldalpha, val, self.ppu.vcount, self.cycles
+                    ));
+                }
                 self.ppu.bldalpha = val;
                 self.write_io16_raw(0x052, val);
             }
-            0x054 => self.ppu.bldy = val,
+            0x054 => {
+                if self.trace_io_bld {
+                    self.evt_log.push(format!(
+                        "BLDY {:04X}->{:04X} vc={} cyc={}",
+                        self.ppu.bldy, val, self.ppu.vcount, self.cycles
+                    ));
+                }
+                self.ppu.bldy = val;
+            }
             0x060..=0x09E => {
                 self.apu.write16(off, val);
                 self.write_io16_raw(off, val);
