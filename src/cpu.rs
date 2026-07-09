@@ -191,7 +191,7 @@ impl Cpu {
         // After ~3 frames, while WAITCNT is still default, pad multi-cycle ops
         // by +1 (missing pipeline slots). Trogdor programs WAITCNT at f3 so it
         // never hits this; Meteorain keeps WAITCNT=0 and needs the pad.
-        if bus.boot_phase_cycles >= 280896 * 4
+        if bus.boot_phase_cycles >= 280896 * 3
             && bus.waitcnt & 0x7FFF == 0
             && _logical >= 2
         {
@@ -640,6 +640,8 @@ impl Cpu {
             }
         }
 
+        // Shift-by-register costs +1I (GBATEK: 1S+x, x=1I if Op2 shifted-by-reg).
+        let extra = if shift_by_reg { 1 } else { 0 };
         if writeback {
             if rd == 15 {
                 if s {
@@ -653,11 +655,11 @@ impl Cpu {
                 } else {
                     self.branch_to(res);
                 }
-                return 3;
+                return 3 + extra;
             }
             self.r[rd] = res;
         }
-        1
+        1 + extra
     }
 
     fn arm_shift_rm(&self, op: u32) -> (u32, bool) {
@@ -988,6 +990,21 @@ impl Cpu {
         }
     }
 
+    /// ARM7TDMI early-termination factor `m` for multiply (1..=4).
+    /// GBATEK: m depends on whether the MSBs of Rs are all 0 or all 1.
+    #[inline]
+    fn mul_m_factor(rs: u32) -> u32 {
+        if (rs & 0xFFFF_FF00 == 0) || (rs & 0xFFFF_FF00 == 0xFFFF_FF00) {
+            1
+        } else if (rs & 0xFFFF_0000 == 0) || (rs & 0xFFFF_0000 == 0xFFFF_0000) {
+            2
+        } else if (rs & 0xFF00_0000 == 0) || (rs & 0xFF00_0000 == 0xFF00_0000) {
+            3
+        } else {
+            4
+        }
+    }
+
     fn arm_mul(&mut self, op: u32) -> u32 {
         let acc = op & (1 << 21) != 0;
         let s = op & (1 << 20) != 0;
@@ -995,7 +1012,8 @@ impl Cpu {
         let rn = ((op >> 12) & 0xF) as usize;
         let rs = ((op >> 8) & 0xF) as usize;
         let rm = (op & 0xF) as usize;
-        let mut r = self.r[rm].wrapping_mul(self.r[rs]);
+        let rs_val = self.r[rs];
+        let mut r = self.r[rm].wrapping_mul(rs_val);
         if acc {
             r = r.wrapping_add(self.r[rn]);
         }
@@ -1003,7 +1021,13 @@ impl Cpu {
         if s {
             self.set_nz(r);
         }
-        4
+        // MUL: 1S+mI; MLA: 1S+mI+1I  (S accounted via next-fetch charge)
+        let m = Self::mul_m_factor(rs_val);
+        if acc {
+            1 + m + 1
+        } else {
+            1 + m
+        }
     }
 
     fn arm_mull(&mut self, op: u32) -> u32 {
@@ -1014,10 +1038,11 @@ impl Cpu {
         let rdlo = ((op >> 12) & 0xF) as usize;
         let rs = ((op >> 8) & 0xF) as usize;
         let rm = (op & 0xF) as usize;
+        let rs_val = self.r[rs];
         let mut r = if signed {
-            (self.r[rm] as i32 as i64 * self.r[rs] as i32 as i64) as u64
+            (self.r[rm] as i32 as i64 * rs_val as i32 as i64) as u64
         } else {
-            self.r[rm] as u64 * self.r[rs] as u64
+            self.r[rm] as u64 * rs_val as u64
         };
         if acc {
             r = r.wrapping_add(self.r[rdlo] as u64 | ((self.r[rdhi] as u64) << 32));
@@ -1033,7 +1058,13 @@ impl Cpu {
                 self.cpsr |= Z;
             }
         }
-        5
+        // UMULL/SMULL: 1S+mI+1I; UMLAL/SMLAL: 1S+mI+2I
+        let m = Self::mul_m_factor(rs_val);
+        if acc {
+            1 + m + 2
+        } else {
+            1 + m + 1
+        }
     }
 
     fn arm_swp(&mut self, bus: &mut Bus, op: u32) -> u32 {
@@ -1237,7 +1268,7 @@ impl Cpu {
                 let addr = self.r[rb].wrapping_add(imm);
                 if load {
                     self.r[rd] = bus.read8(addr) as u32;
-                    if bus.boot_phase_cycles >= 280896 * 4 && bus.waitcnt & 0x7FFF == 0 {
+                    if bus.boot_phase_cycles >= 280896 * 3 && bus.waitcnt & 0x7FFF == 0 {
                         bus.add_internal_cycles(1);
                     }
                 } else {
@@ -1247,7 +1278,7 @@ impl Cpu {
                 let addr = self.r[rb].wrapping_add(imm << 2);
                 if load {
                     self.r[rd] = bus.read32(addr);
-                    if bus.boot_phase_cycles >= 280896 * 4 && bus.waitcnt & 0x7FFF == 0 {
+                    if bus.boot_phase_cycles >= 280896 * 3 && bus.waitcnt & 0x7FFF == 0 {
                         bus.add_internal_cycles(1);
                     }
                 } else {
@@ -1527,9 +1558,11 @@ impl Cpu {
                 self.set_nz(r);
             }
             0xD => {
+                // Thumb MUL Rd,Rs: Rd = Rd * Rs. 1S+mI with m from Rs.
                 let r = a.wrapping_mul(b);
                 self.r[rd] = r;
                 self.set_nz(r);
+                return 1 + Self::mul_m_factor(b);
             }
             0xE => {
                 let r = a & !b;

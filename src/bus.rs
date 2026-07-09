@@ -51,6 +51,8 @@ pub struct Bus {
     pub tm_counter: [u16; 4],
     pub tm_ctrl: [u16; 4],
     pub tm_sub: [u32; 4],
+    /// Cycles remaining before a just-started timer begins counting (HW: 2).
+    pub tm_start_delay: [u32; 4],
 
     // DMA internal latches
     pub dma_sad: [u32; 4],
@@ -118,6 +120,7 @@ impl Bus {
             tm_counter: [0; 4],
             tm_ctrl: [0; 4],
             tm_sub: [0; 4],
+            tm_start_delay: [0; 4],
             dma_sad: [0; 4],
             dma_dad: [0; 4],
             dma_cnt: [0; 4],
@@ -172,6 +175,7 @@ impl Bus {
         self.tm_counter = [0; 4];
         self.tm_ctrl = [0; 4];
         self.tm_sub = [0; 4];
+        self.tm_start_delay = [0; 4];
         self.dma_sad = [0; 4];
         self.dma_dad = [0; 4];
         self.dma_cnt = [0; 4];
@@ -300,11 +304,9 @@ impl Bus {
                                 // ~2.09 frames (2f+25k) balances Meteorain decompress
                                 // vs title hold once the absolute frame scheduler and
                                 // IRQ entry residual are in place.
-                                let pen = if self.waitcnt & 0x7FFF == 0 {
-                                    if self.boot_phase_cycles >= 280896 * 50 { 2 }
-                                    else if self.boot_phase_cycles >= 280896 * 2 + 25000 { 1 }
-                                    else { 0 }
-                                } else { 0 };
+                                let pen = if self.waitcnt & 0x7FFF == 0
+                                    && self.boot_phase_cycles >= 280896 * 2 + 25000
+                                { 1 } else { 0 };
                                 1 + first + 1 + s + pen
                             }
                         } else {
@@ -315,11 +317,9 @@ impl Bus {
                             if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
-                                let pen = if self.waitcnt & 0x7FFF == 0 {
-                                    if self.boot_phase_cycles >= 280896 * 50 { 2 }
-                                    else if self.boot_phase_cycles >= 280896 * 2 + 25000 { 1 }
-                                    else { 0 }
-                                } else { 0 };
+                                let pen = if self.waitcnt & 0x7FFF == 0
+                                    && self.boot_phase_cycles >= 280896 * 2 + 25000
+                                { 1 } else { 0 };
                                 1 + first + pen
                             }
                         }
@@ -883,6 +883,8 @@ impl Bus {
         if !was_on && now_on {
             self.tm_counter[i] = self.tm_reload[i];
             self.tm_sub[i] = 0;
+            // Hardware delays 2 cycles after enable before counting.
+            self.tm_start_delay[i] = 2;
         }
         self.tm_ctrl[i] = val;
         self.write_io16_raw(0x100 + (i as u32) * 4 + 2, val);
@@ -1057,13 +1059,23 @@ impl Bus {
             if countup {
                 continue; // handled via cascade
             }
+            // Consume start-up delay before the timer ticks.
+            let mut cyc = cycles;
+            if self.tm_start_delay[i] > 0 {
+                let d = self.tm_start_delay[i].min(cyc);
+                self.tm_start_delay[i] -= d;
+                cyc -= d;
+                if cyc == 0 {
+                    continue;
+                }
+            }
             let prescale = match ctrl & 3 {
                 0 => 1u32,
                 1 => 64,
                 2 => 256,
                 _ => 1024,
             };
-            self.tm_sub[i] += cycles;
+            self.tm_sub[i] += cyc;
             while self.tm_sub[i] >= prescale {
                 self.tm_sub[i] -= prescale;
                 let (n, car) = self.tm_counter[i].overflowing_add(1);
