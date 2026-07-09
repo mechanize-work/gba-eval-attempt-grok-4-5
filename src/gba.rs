@@ -253,14 +253,25 @@ impl Gba {
                         self.bus.halt = false;
                         self.bus.intr_wait_mask = 0;
                         // fall through — resume at instruction after SWI
-                    } else if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
-                        // Leave halt so the pending IRQ can run (sets flags).
-                        // Keep intr_wait_mask; re-halt after IRQ if still needed.
-                        self.cpu.halted = false;
-                        self.bus.halt = false;
                     } else {
-                        self.halt_advance(target);
-                        continue;
+                        // Real BIOS keeps IME on for the IntrWait loop. A user
+                        // ISR may write IME=0; if the waited IRQ is already in
+                        // IF, re-enable so it can set BIOS flags (meteorain:
+                        // Timer IRQ mid-wait left IME off → VBlank never ran).
+                        let waited_pending = (self.bus.ie & self.bus.if_ & m) != 0;
+                        if waited_pending && !self.bus.ime {
+                            self.bus.ime = true;
+                            self.cpu.cpsr &= !(1 << 7);
+                        }
+                        if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
+                            // Leave halt so the pending IRQ can run (sets flags).
+                            // Keep intr_wait_mask; re-halt after IRQ if needed.
+                            self.cpu.halted = false;
+                            self.bus.halt = false;
+                        } else {
+                            self.halt_advance(target);
+                            continue;
+                        }
                     }
                 } else {
                     // Plain Halt: any enabled IRQ pending (even if CPSR.I set)
@@ -333,6 +344,12 @@ impl Gba {
                         self.cpu.halted = false;
                         self.bus.halt = false;
                     } else if !self.cpu.halted {
+                        // Next halt iteration of IntrWait: ensure IME is on so a
+                        // subsequent VBlank can be taken (matches BIOS loop).
+                        if !self.bus.ime {
+                            self.bus.ime = true;
+                            self.cpu.cpsr &= !(1 << 7);
+                        }
                         self.cpu.halted = true;
                         self.bus.halt = true;
                     }
