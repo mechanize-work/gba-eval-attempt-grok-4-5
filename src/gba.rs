@@ -79,10 +79,12 @@ impl Gba {
             let draw_at = 1006u64;
             if draw_at < hdraw {
                 self.run_until(line_base + draw_at);
+                self.bus.maybe_flush_pal_clear();
                 self.render_line(line);
                 self.run_until(line_base + hdraw);
             } else {
                 self.run_until(line_base + hdraw);
+                self.bus.maybe_flush_pal_clear();
                 self.render_line(line);
             }
 
@@ -130,10 +132,18 @@ impl Gba {
             // HALT: CPU paused until (IE & IF) != 0. Advance in small slices so
             // timers/APU/FIFO keep ticking and can raise IRQs mid-halt.
             if self.cpu.halted || self.bus.halt {
-                if (self.bus.ie & self.bus.if_) != 0 {
-                    // Any selected IRQ pending ends Halt (even if CPSR.I set)
+                let ie_if = self.bus.ie & self.bus.if_;
+                let wake = if self.bus.intr_wait_mask != 0 {
+                    // IntrWait: only the requested IRQ bits end the wait.
+                    (self.bus.if_ & self.bus.intr_wait_mask) != 0
+                } else {
+                    // Plain Halt: any enabled IRQ pending (even if CPSR.I set)
+                    ie_if != 0
+                };
+                if wake {
                     self.cpu.halted = false;
                     self.bus.halt = false;
+                    self.bus.intr_wait_mask = 0;
                 } else {
                     // Smaller slices when a sound FIFO timer is running so
                     // DirectSound pops stay tightly paced with the sample clock.

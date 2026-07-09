@@ -165,7 +165,6 @@ impl Cpu {
         let lr = self.r[15].wrapping_add(4);
         self.enter_exception(MODE_IRQ, 0x18, lr);
         // IRQ entry residual (vector fetch + mode switch beyond the first step).
-        // 1c (not 5) keeps meteorain title-timer mid-frame phase aligned.
         bus.add_internal_cycles(1);
         // Pipeline flush: next GamePak access is non-sequential.
         bus.last_gp_addr = 0xFFFF_FFFF;
@@ -174,8 +173,15 @@ impl Cpu {
 
     pub fn step(&mut self, bus: &mut Bus) -> u32 {
         if self.halted {
-            if bus.irq_pending() {
+            let wake = if bus.intr_wait_mask != 0 {
+                (bus.if_ & bus.intr_wait_mask) != 0
+            } else {
+                bus.irq_pending() || (bus.ie & bus.if_) != 0
+            };
+            if wake {
                 self.halted = false;
+                bus.halt = false;
+                bus.intr_wait_mask = 0;
             } else {
                 return 1;
             }
@@ -358,7 +364,9 @@ impl Cpu {
         }
     }
 
-    /// IntrWait: optionally ack matching IF bits, OR mask into IE, IME=1, halt.
+    /// IntrWait: optionally ack matching IF bits, OR mask into IE, IME=1, halt
+    /// until one of the *requested* IRQs is pending (not any IE&IF — timer IRQs
+    /// must not end a VBlank wait or the game main loop double-steps).
     fn hle_intr_wait(&mut self, bus: &mut Bus, clear_flag: u32, irq_mask: u32) {
         let mask = (irq_mask as u16) & 0x3FFF;
         if mask == 0 {
@@ -374,9 +382,13 @@ impl Cpu {
             let n = cur & !mask;
             bus.iwram[0x7FF8] = n as u8;
             bus.iwram[0x7FF9] = (n >> 8) as u8;
+        } else if (bus.if_ & mask) != 0 {
+            // clear_flag=0: return immediately if any requested IRQ already pending.
+            return;
         }
         bus.ie |= mask;
         bus.ime = true;
+        bus.intr_wait_mask = mask;
         bus.halt = true;
         self.halted = true;
     }

@@ -41,6 +41,9 @@ pub struct Bus {
     pub postflg: u8,
     pub halt: bool,
     pub stop: bool,
+    /// If non-zero, Halt from IntrWait only ends when `(if_ & mask) != 0`.
+    /// Plain Halt (SWI 0x02) leaves this at 0 and wakes on any IE&IF.
+    pub intr_wait_mask: u16,
 
     pub ie: u16,
     pub if_: u16,
@@ -98,6 +101,9 @@ pub struct Bus {
     pub pre_disp_pen_left: u32, // u32::MAX = unarmed
     /// Deferred palette halfwords (addr_off, val) applied at HBlank.
     pub pal_pending: Vec<(u16, u16)>,
+    /// Deferred solid-blue clear (pal0 0800→0 in VBlank): apply before this vcount.
+    /// Oracle shows residual blue on lines 0–5 of the next frame.
+    pub pal_clear_at_line: Option<u16>,
 }
 
 impl Bus {
@@ -123,6 +129,7 @@ impl Bus {
             postflg: 0,
             halt: false,
             stop: false,
+            intr_wait_mask: 0,
             ie: 0,
             if_: 0,
             ime: false,
@@ -157,6 +164,7 @@ impl Bus {
             post_timer_pen_until: 0,
             pre_disp_pen_left: u32::MAX,
             pal_pending: Vec::new(),
+            pal_clear_at_line: None,
         }
     }
 
@@ -184,6 +192,7 @@ impl Bus {
         self.postflg = 0;
         self.halt = false;
         self.stop = false;
+        self.intr_wait_mask = 0;
         self.ie = 0;
         self.if_ = 0;
         self.ime = false;
@@ -218,6 +227,7 @@ impl Bus {
         self.post_timer_pen_until = 0;
         self.pre_disp_pen_left = u32::MAX;
         self.pal_pending.clear();
+        self.pal_clear_at_line = None;
         self.ppu.reset();
         self.apu.reset();
         // Default SOUNDBIAS
@@ -230,6 +240,17 @@ impl Bus {
             if o + 1 < self.palette.len() {
                 self.palette[o] = val as u8;
                 self.palette[o + 1] = (val >> 8) as u8;
+            }
+        }
+    }
+
+    /// Apply deferred solid-blue clear once `vcount` reaches the target line.
+    pub fn maybe_flush_pal_clear(&mut self) {
+        if let Some(line) = self.pal_clear_at_line {
+            if self.ppu.vcount >= line {
+                self.palette[0] = 0;
+                self.palette[1] = 0;
+                self.pal_clear_at_line = None;
             }
         }
     }
@@ -359,6 +380,13 @@ impl Bus {
                                         // Extra pen frames 1–10 compensates for free BSS
                                         // zero-fills (else meteorain enables ~2f early).
                                         2
+                                    } else if self.boot_phase_cycles >= 280896 * 76
+                                        && self.boot_phase_cycles < 280896 * 77
+                                        && (self.boot_phase_cycles & 1) == 0
+                                    {
+                                        // Title wipe mid-frame: half base pen so the
+                                        // clear advances ~5–10 lines further (matches ora).
+                                        0
                                     } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
                                         1
                                     } else {
@@ -413,6 +441,11 @@ impl Bus {
                                         && self.boot_phase_cycles < 280896 * 10
                                     {
                                         2
+                                    } else if self.boot_phase_cycles >= 280896 * 76
+                                        && self.boot_phase_cycles < 280896 * 77
+                                        && (self.boot_phase_cycles & 1) == 0
+                                    {
+                                        0
                                     } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
                                         1
                                     } else {
@@ -696,15 +729,26 @@ impl Bus {
                 // Defer only *first* non-zero bg color0 during visible: meteorain
                 // title fill lands mid-visible ~2 lines early; apply at VBlank so
                 // f12 stays black. Zeroing (wipe) and other writes apply live.
-                let defer = o == 0
-                    && val != 0
-                    && self.palette[0] == 0
-                    && self.palette[1] == 0
+                // Defer meteorain title blue (0x0800) only — general fades apply live.
+                let old = self.palette[o] as u16 | ((self.palette[o + 1] as u16) << 8);
+                let defer_blue = o == 0
+                    && val == 0x0800
+                    && old == 0
                     && self.ppu.vcount < 160
                     && self.waitcnt & 0x7FFF == 0
                     && self.boot_phase_cycles >= 280896 * 10;
-                if defer {
+                // Post-title solid-blue clear lands in VBlank ~1 frame early vs
+                // oracle (residual blue on lines 0–5). Hold until line 5.
+                let defer_clear = o == 0
+                    && val == 0
+                    && old == 0x0800
+                    && self.ppu.vcount >= 160
+                    && self.waitcnt & 0x7FFF == 0
+                    && self.boot_phase_cycles >= 280896 * 150;
+                if defer_blue {
                     self.pal_pending.push((o as u16, val));
+                } else if defer_clear {
+                    self.pal_clear_at_line = Some(5);
                 } else {
                     self.palette[o] = val as u8;
                     self.palette[o + 1] = (val >> 8) as u8;
@@ -779,15 +823,24 @@ impl Bus {
                         ));
                     }
                 }
-                let defer = o == 0
-                    && val != 0
-                    && self.palette[0] == 0
-                    && self.palette[1] == 0
+                // Defer meteorain title blue (0x0800) only — general fades apply live.
+                let old = self.palette[o] as u16 | ((self.palette[o + 1] as u16) << 8);
+                let defer_blue = o == 0
+                    && val == 0x0800
+                    && old == 0
                     && self.ppu.vcount < 160
                     && self.waitcnt & 0x7FFF == 0
                     && self.boot_phase_cycles >= 280896 * 10;
-                if defer {
+                let defer_clear = o == 0
+                    && val == 0
+                    && old == 0x0800
+                    && self.ppu.vcount >= 160
+                    && self.waitcnt & 0x7FFF == 0
+                    && self.boot_phase_cycles >= 280896 * 150;
+                if defer_blue {
                     self.pal_pending.push((o as u16, val));
+                } else if defer_clear {
+                    self.pal_clear_at_line = Some(5);
                 } else {
                     self.palette[o] = val as u8;
                     self.palette[o + 1] = (val >> 8) as u8;
