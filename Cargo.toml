@@ -531,3 +531,23 @@ path = "src/bin/ang_vram691.rs"
 [[bin]]
 name = "ang_mosphase"
 path = "src/bin/ang_mosphase.rs"
+
+[[bin]]
+name = "ang_mosdeep"
+path = "src/bin/ang_mosdeep.rs"
+
+[[bin]]
+name = "ang_mostan"
+path = "src/bin/ang_mostan.rs"
+
+[[bin]]
+name = "ang_moscomb"
+path = "src/bin/ang_moscomb.rs"
+
+[[bin]]
+name = "ang_mospeq"
+path = "src/bin/ang_mospeq.rs"
+
+[[bin]]
+name = "ang_mosbug"
+path = "src/bin/ang_mosbug.rs"
