@@ -720,6 +720,8 @@ impl Apu {
             self.env_tick_ch1();
             self.env_tick_ch2();
             self.env_tick_ch4();
+            // Reflect envelope volume changes in the held PCM targets.
+            self.capture_pcm();
         }
         self.frame_step = (self.frame_step + 1) & 7;
     }
