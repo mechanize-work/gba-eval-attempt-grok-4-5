@@ -87,3 +87,15 @@ path = "src/bin/ang_auto_vid.rs"
 [[bin]]
 name = "ang_startdiff"
 path = "src/bin/ang_startdiff.rs"
+
+[[bin]]
+name = "ang_f691"
+path = "src/bin/ang_f691.rs"
+
+[[bin]]
+name = "ang_tr"
+path = "src/bin/ang_tr.rs"
+
+[[bin]]
+name = "ang_mosexp"
+path = "src/bin/ang_mosexp.rs"
