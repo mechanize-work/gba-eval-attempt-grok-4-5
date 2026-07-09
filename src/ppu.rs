@@ -486,7 +486,7 @@ impl Ppu {
     fn render_bg_affine(
         &self,
         bg: usize,
-        _line: u16,
+        line: u16,
         vram: &[u8],
         palette: &[u8],
         dots: &mut [Dot; WIDTH],
@@ -500,13 +500,44 @@ impl Ppu {
         let size = (cnt >> 14) & 3;
         let map_size = 128u32 << size;
         let map_tiles = map_size / 8;
-
-        let mut rx = self.bg_x_latch[idx];
-        let mut ry = self.bg_y_latch[idx];
+        let mosaic_on = (cnt & 0x40) != 0;
+        let mos_h = if mosaic_on {
+            ((self.mosaic & 0xF) + 1) as usize
+        } else {
+            1
+        };
+        let mos_v = if mosaic_on {
+            (((self.mosaic >> 4) & 0xF) + 1) as u16
+        } else {
+            1
+        };
+        // Vertical mosaic: re-use the texture row of the block's top scanline by
+        // rolling the latched ref point back by (line % mos_v) * PB/PD steps.
+        let (mut rx, mut ry) = if mos_v > 1 {
+            let back = (line % mos_v) as i32;
+            let pb = self.bg_pb[idx] as i32;
+            let pd = self.bg_pd[idx] as i32;
+            (
+                self.bg_x_latch[idx].wrapping_sub(pb.wrapping_mul(back)),
+                self.bg_y_latch[idx].wrapping_sub(pd.wrapping_mul(back)),
+            )
+        } else {
+            (self.bg_x_latch[idx], self.bg_y_latch[idx])
+        };
         let pa = self.bg_pa[idx] as i32;
         let pc = self.bg_pc[idx] as i32;
 
+        let mut held = Pix::none();
         for x in 0..WIDTH {
+            // Horizontal mosaic: sample only at block starts; copy held pixel.
+            if mos_h > 1 && (x % mos_h) != 0 {
+                if held.layer != 0xFF {
+                    dots[x].put(held);
+                }
+                rx = rx.wrapping_add(pa);
+                ry = ry.wrapping_add(pc);
+                continue;
+            }
             let mut ix = rx >> 8;
             let mut iy = ry >> 8;
             rx = rx.wrapping_add(pa);
@@ -516,6 +547,7 @@ impl Ppu {
                 ix = ix.rem_euclid(map_size as i32);
                 iy = iy.rem_euclid(map_size as i32);
             } else if ix < 0 || iy < 0 || ix >= map_size as i32 || iy >= map_size as i32 {
+                held = Pix::none();
                 continue;
             }
             let tx = (ix as u32) / 8;
@@ -527,15 +559,17 @@ impl Ppu {
             let toff = char_base + tile_id * 64 + fy * 8 + fx;
             let color_idx = *vram.get(toff as usize).unwrap_or(&0);
             if color_idx == 0 {
+                held = Pix::none();
                 continue;
             }
             let col = read_pal(palette, color_idx as usize);
-            dots[x].put(Pix {
+            held = Pix {
                 color: col,
                 prio,
                 layer: bg as u8,
                 semi: false,
-            });
+            };
+            dots[x].put(held);
         }
     }
 

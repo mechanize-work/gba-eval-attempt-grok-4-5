@@ -92,7 +92,7 @@ impl Gba {
                         c & 0x8000 != 0 && ((c >> 12) & 3) == 3
                     });
                     if fifo_live {
-                        self.bus.apu.phase_advance_nudge(17);
+                        self.bus.apu.phase_advance_nudge(24);
                     }
                 }
                 self.bus.ppu.set_vblank(true);
@@ -176,8 +176,9 @@ impl Gba {
         if !black_ok {
             return;
         }
-        // Shift frontier up by 11 lines (emu late vs oracle after IME fix).
-        let nudge = 11usize;
+        // Shift frontier up by 12 lines (emu late vs oracle after IME fix;
+        // absolute frame-epoch rebased the residual by +1 scanline).
+        let nudge = 12usize;
         let new_f = f.saturating_sub(nudge);
         if new_f >= f {
             return;
