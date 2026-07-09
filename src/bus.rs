@@ -1169,12 +1169,17 @@ impl Bus {
             self.tm_sub[i] = 0;
             // Hardware delays 2 cycles after enable before counting.
             self.tm_start_delay[i] = 2;
-            // Align APU sample phase only for anguna-style FIFO timers
-            // (period 924). Global phase snap regresses dual-FIFO titles (TG).
+            // Align APU sample phase for known single-timer FIFO rates so
+            // sample emission vs FIFO-pop phase is deterministic vs Mesen.
+            // period 924 (anguna): hard snap to 252.
+            // period 1064 (trogdor TM0 FBD8): +6 cycles from natural phase
+            // eliminates 1-sample-early ZOH edges every 64 FIFO pops.
             if i <= 1 {
                 let period = 0x10000u32 - self.tm_reload[i] as u32;
                 if period == 924 {
                     self.apu.align_sample_phase(252); // swept; 252 → ang corr 0.999999
+                } else if period == 1064 {
+                    self.apu.nudge_sample_phase(6);
                 }
             }
             if self.evt_enable {

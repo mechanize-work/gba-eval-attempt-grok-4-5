@@ -508,6 +508,18 @@ impl Apu {
         self.sample_accum = phase % self.cycles_per_sample.max(1);
     }
 
+    /// Add `delta` (can be negative) to the sample clock accumulator, wrapping
+    /// into [0, cycles_per_sample). Used to fine-tune FIFO-pop vs emit phase.
+    pub fn nudge_sample_phase(&mut self, delta: i32) {
+        let cps = self.cycles_per_sample.max(1) as i32;
+        let mut a = self.sample_accum as i32 + delta;
+        a %= cps;
+        if a < 0 {
+            a += cps;
+        }
+        self.sample_accum = a as u32;
+    }
+
     pub fn on_timer_overflow(&mut self, timer: usize, _cb: &mut dyn FnMut(bool, bool)) {
         // FIFO A/B timer select in SOUNDCNT_H
         let a_tm = (self.soundcnt_h >> 10) & 1;
