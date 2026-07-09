@@ -551,3 +551,59 @@ path = "src/bin/ang_mospeq.rs"
 [[bin]]
 name = "ang_mosbug"
 path = "src/bin/ang_mosbug.rs"
+
+[[bin]]
+name = "ang_shift"
+path = "src/bin/ang_shift.rs"
+
+[[bin]]
+name = "ang_mostrans"
+path = "src/bin/ang_mostrans.rs"
+
+[[bin]]
+name = "ang_multipeq"
+path = "src/bin/ang_multipeq.rs"
+
+[[bin]]
+name = "aud_corr"
+path = "src/bin/aud_corr.rs"
+
+[[bin]]
+name = "ang_f822"
+path = "src/bin/ang_f822.rs"
+
+[[bin]]
+name = "ang_spr822"
+path = "src/bin/ang_spr822.rs"
+
+[[bin]]
+name = "ang_sprframe"
+path = "src/bin/ang_sprframe.rs"
+
+[[bin]]
+name = "ang_spranim"
+path = "src/bin/ang_spranim.rs"
+
+[[bin]]
+name = "ang_fullpeq"
+path = "src/bin/ang_fullpeq.rs"
+
+[[bin]]
+name = "ang_sprbg"
+path = "src/bin/ang_sprbg.rs"
+
+[[bin]]
+name = "ang_vram822"
+path = "src/bin/ang_vram822.rs"
+
+[[bin]]
+name = "ang_allchg"
+path = "src/bin/ang_allchg.rs"
+
+[[bin]]
+name = "ang_freeze"
+path = "src/bin/ang_freeze.rs"
+
+[[bin]]
+name = "ang_mosscroll"
+path = "src/bin/ang_mosscroll.rs"
