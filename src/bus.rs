@@ -94,6 +94,9 @@ pub struct Bus {
     /// Absolute cycle deadline for post-forced-blank ROM pen (0 = inactive).
     pub post_blank_pen_until: u64,
     pub post_timer_pen_until: u64,
+    /// Extra ROM cycles to insert before forced-blank lifts (DISPCNT line nudge).
+    pub pre_disp_pen_left: u32, // u32::MAX = unarmed
+    pub pal_vblank_stretch_done: bool,
 }
 
 impl Bus {
@@ -151,6 +154,8 @@ impl Bus {
             evt_enable: false,
             post_blank_pen_until: 0,
             post_timer_pen_until: 0,
+            pre_disp_pen_left: u32::MAX,
+            pal_vblank_stretch_done: false,
         }
     }
 
@@ -210,6 +215,8 @@ impl Bus {
         self.evt_enable = false;
         self.post_blank_pen_until = 0;
         self.post_timer_pen_until = 0;
+        self.pre_disp_pen_left = u32::MAX;
+        self.pal_vblank_stretch_done = false;
         self.ppu.reset();
         self.apu.reset();
         // Default SOUNDBIAS
@@ -358,7 +365,22 @@ impl Bus {
                                 if self.post_timer_pen_until != 0
                                     && self.cycles < self.post_timer_pen_until
                                 {
-                                    cost += 3;
+                                    cost += 2;
+                                }
+                                if self.pre_disp_pen_left == u32::MAX
+                                    && self.boot_phase_cycles >= 280896
+                                    && self.ppu.dispcnt & 0x80 != 0
+                                    && self.waitcnt & 0x7FFF == 0
+                                {
+                                    // ~3 scanlines of ROM-access penalty before blank lifts
+                                    self.pre_disp_pen_left = 4200;
+                                }
+                                if self.pre_disp_pen_left > 0
+                                    && self.pre_disp_pen_left != u32::MAX
+                                    && self.ppu.dispcnt & 0x80 != 0
+                                {
+                                    cost += 1;
+                                    self.pre_disp_pen_left -= 1;
                                 }
                                 cost
                             }
@@ -397,7 +419,21 @@ impl Bus {
                                 if self.post_timer_pen_until != 0
                                     && self.cycles < self.post_timer_pen_until
                                 {
-                                    cost += 3;
+                                    cost += 2;
+                                }
+                                if self.pre_disp_pen_left == u32::MAX
+                                    && self.boot_phase_cycles >= 280896
+                                    && self.ppu.dispcnt & 0x80 != 0
+                                    && self.waitcnt & 0x7FFF == 0
+                                {
+                                    self.pre_disp_pen_left = 4200;
+                                }
+                                if self.pre_disp_pen_left > 0
+                                    && self.pre_disp_pen_left != u32::MAX
+                                    && self.ppu.dispcnt & 0x80 != 0
+                                {
+                                    cost += 1;
+                                    self.pre_disp_pen_left -= 1;
                                 }
                                 cost
                             }

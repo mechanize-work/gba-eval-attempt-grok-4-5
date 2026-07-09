@@ -72,17 +72,13 @@ impl Gba {
                 self.bus.dma_on_vblank();
             }
 
-            // Latch scanline after `draw_at` cycles of the line.
+            // Render with state latched at line start (dot 0). Mid-line palette
+            // / VRAM writes then apply from the next scanline — matches the
+            // common full-line renderer model and keeps meteorain's late-line
+            // palette fill off the current frame.
             let hdraw = HBLANK_START as u64;
-            let draw_at = 1006u64;
-            if draw_at < hdraw {
-                self.run_until(line_base + draw_at);
-                self.render_line(line);
-                self.run_until(line_base + hdraw);
-            } else {
-                self.run_until(line_base + hdraw);
-                self.render_line(line);
-            }
+            self.render_line(line);
+            self.run_until(line_base + hdraw);
 
             // HBlank
             self.bus.ppu.set_hblank(true);
