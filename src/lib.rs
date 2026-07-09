@@ -297,6 +297,37 @@ pub fn gba_debug_sound(h: &EmuHandle) -> String {
     )
 }
 
+/// Count non-zero bytes in IWRAM sound ring buffers used by anguna (0x50 / 0x180).
+pub fn gba_debug_pcm_buf(h: &EmuHandle) -> String {
+    let iw = &h.0.bus.iwram;
+    let mut s = String::new();
+    for base in [0x50usize, 0x180] {
+        let mut nz = 0u32;
+        let end = (base + 0x130).min(iw.len());
+        let mut head = [0u8; 16];
+        if base < iw.len() {
+            let n = (end - base).min(16);
+            head[..n].copy_from_slice(&iw[base..base + n]);
+            for &b in &iw[base..end] {
+                if b != 0 {
+                    nz += 1;
+                }
+            }
+        }
+        s.push_str(&format!(
+            "@{:03X} nz={} head={:02X?}; ",
+            base, nz, &head
+        ));
+    }
+    s.push_str(&format!(
+        "As={} fa={} src1={:08X}",
+        h.0.bus.apu.fifo_a_samp(),
+        h.0.bus.apu.fifo_a_len(),
+        h.0.bus.dma_src[1]
+    ));
+    s
+}
+
 pub fn gba_debug_pal(h: &EmuHandle) -> String {
     let p = &h.0.bus.palette;
     let mut s = String::new();
