@@ -69,18 +69,17 @@ impl Gba {
             // VBlank start at line 160
             if line == VISIBLE_LINES {
                 // IME-off VBlank during a multi-IRQ critical section (IE has more
-                // than VBlank — TG sets IE=696Ch while IME=0 over f806–807). User
-                // ISR won't run; re-latch FIFO DMA so DirectSound stays on the
-                // dual buffer. Skip boot (IME off, IE=0) and normal single-bit IE.
-                // Must run at true VBlank (not later IntrWait). phase_advance(17)
-                // compensates the synthetic reload sitting ~17 samples late.
+                // than VBlank — TG sets IE=696Ch while IME=0 over f806–807). The
+                // user ISR is skipped so FIFO dual-buffer swap is late; a pure
+                // phase advance of 17 samples (no DMA src reload — reload
+                // regresses post-cliff corr) realigns the stream. Skip boot
+                // (IME off, IE=0) and normal single-bit IE.
                 if !self.bus.ime && self.bus.ie & !1 != 0 {
                     let fifo_live = (1..=2).any(|ch| {
                         let c = self.bus.dma_ctrl[ch];
                         c & 0x8000 != 0 && ((c >> 12) & 3) == 3
                     });
                     if fifo_live {
-                        self.bus.reload_fifo_dma_sources();
                         self.bus.apu.phase_advance_nudge(17);
                     }
                 }
