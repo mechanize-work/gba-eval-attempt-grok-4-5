@@ -651,3 +651,10 @@ path = "src/bin/ang_freeze.rs"
 [[bin]]
 name = "ang_mosscroll"
 path = "src/bin/ang_mosscroll.rs"
+
+[[bin]]
+name = "a200_all"
+path = "src/bin/a200_all.rs"
+[[bin]]
+name = "ang_moshyb"
+path = "src/bin/ang_moshyb.rs"
