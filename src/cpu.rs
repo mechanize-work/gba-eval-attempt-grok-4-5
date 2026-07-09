@@ -166,6 +166,8 @@ impl Cpu {
         self.enter_exception(MODE_IRQ, 0x18, lr);
         // IRQ entry residual (vector fetch + mode switch beyond the first step).
         bus.add_internal_cycles(5);
+        // Pipeline flush: next GamePak access is non-sequential.
+        bus.last_gp_addr = 0xFFFF_FFFF;
         true
     }
 
@@ -296,15 +298,17 @@ impl Cpu {
         }
     }
 
-    fn branch_to(&mut self, addr: u32) {
+    fn branch_to(&mut self, bus: &mut Bus, addr: u32) {
         if self.cpsr & T != 0 {
             self.r[15] = addr & !1;
         } else {
             self.r[15] = addr & !3;
         }
+        // Non-sequential fetch after control flow change.
+        bus.last_gp_addr = 0xFFFF_FFFF;
     }
 
-    fn bx(&mut self, addr: u32) {
+    fn bx(&mut self, bus: &mut Bus, addr: u32) {
         if addr & 1 != 0 {
             self.cpsr |= T;
             self.r[15] = addr & !1;
@@ -312,6 +316,17 @@ impl Cpu {
             self.cpsr &= !T;
             self.r[15] = addr & !3;
         }
+        bus.last_gp_addr = 0xFFFF_FFFF;
+    }
+
+    fn set_pc_mode(&mut self, bus: &mut Bus, addr: u32) {
+        // Exception return / data-processing to PC with S: CPSR already set.
+        if self.cpsr & T != 0 {
+            self.r[15] = addr & !1;
+        } else {
+            self.r[15] = addr & !3;
+        }
+        bus.last_gp_addr = 0xFFFF_FFFF;
     }
 
     /// SWI HLE. IntrWait/VBlankIntrWait are HLEd because the BIOS stub's
@@ -397,7 +412,7 @@ impl Cpu {
         // BX
         if (op & 0x0FFFFFF0) == 0x012FFF10 {
             let rm = (op & 0xF) as usize;
-            self.bx(self.r[rm]);
+            self.bx(bus, self.r[rm]);
             return 3;
         }
         // MRS
@@ -429,7 +444,7 @@ impl Cpu {
         // CLZ (ARMv5 — not on GBA; skip)
         // Data processing
         if (op & 0x0C000000) == 0x00000000 {
-            return self.arm_dp(op);
+            return self.arm_dp(bus, op);
         }
         // Single data transfer
         if (op & 0x0C000000) == 0x04000000 {
@@ -452,6 +467,7 @@ impl Cpu {
             }
             // target = PC+8 + offset; r15 after fetch = PC+4, so +4 more
             self.r[15] = self.r[15].wrapping_add(4).wrapping_add(off as u32);
+            bus.last_gp_addr = 0xFFFF_FFFF;
             return 3;
         }
         // SWI
@@ -505,7 +521,7 @@ impl Cpu {
         }
     }
 
-    fn arm_dp(&mut self, op: u32) -> u32 {
+    fn arm_dp(&mut self, bus: &mut Bus, op: u32) -> u32 {
         let imm = op & (1 << 25) != 0;
         let opcode = (op >> 21) & 0xF;
         let s = op & (1 << 20) != 0;
@@ -647,13 +663,9 @@ impl Cpu {
                 if s {
                     // CPSR already restored from SPSR above; T bit comes from
                     // SPSR, not from the low bit of `res` (unlike BX).
-                    if self.cpsr & T != 0 {
-                        self.r[15] = res & !1;
-                    } else {
-                        self.r[15] = res & !3;
-                    }
+                    self.set_pc_mode(bus, res);
                 } else {
-                    self.branch_to(res);
+                    self.branch_to(bus, res);
                 }
                 return 3 + extra;
             }
@@ -790,7 +802,7 @@ impl Cpu {
                 self.r[rn] = ea;
             }
             if rd == 15 {
-                self.bx(val);
+                self.bx(bus, val);
             } else {
                 self.r[rd] = val;
             }
@@ -863,7 +875,7 @@ impl Cpu {
                         if rd != 15 {
                 self.r[rd] = val;
             } else {
-                self.branch_to(val);
+                self.branch_to(bus, val);
             }
         } else if sh == 1 {
             let val = if rd == 15 {
@@ -926,13 +938,9 @@ impl Cpu {
                         let spsr = self.spsr;
                         self.set_mode(spsr & 0x1F);
                         self.cpsr = spsr;
-                        if self.cpsr & T != 0 {
-                            self.r[15] = v & !1;
-                        } else {
-                            self.r[15] = v & !3;
-                        }
+                        self.set_pc_mode(bus, v);
                     } else {
-                        self.bx(v);
+                        self.bx(bus, v);
                     }
                 } else if user {
                     self.write_user(i, v);
@@ -1176,7 +1184,7 @@ impl Cpu {
                     let a = self.reg(rd);
                     let r = a.wrapping_add(vs);
                     if rd == 15 {
-                        self.branch_to(r);
+                        self.branch_to(bus, r);
                         return 3;
                     }
                     self.r[rd] = r;
@@ -1190,14 +1198,14 @@ impl Cpu {
                 2 => {
                     // MOV
                     if rd == 15 {
-                        self.branch_to(vs);
+                        self.branch_to(bus, vs);
                         return 3;
                     }
                     self.r[rd] = vs;
                 }
                 3 => {
                     // BX
-                    self.bx(if rs == 15 { self.reg(15) } else { self.r[rs] });
+                    self.bx(bus, if rs == 15 { self.reg(15) } else { self.r[rs] });
                     return 3;
                 }
                 _ => {}
@@ -1353,7 +1361,7 @@ impl Cpu {
                     let v = bus.read32(addr);
                     addr += 4;
                     self.r[13] = addr;
-                    self.bx(v);
+                    self.bx(bus, v);
                     return 5;
                 }
                 self.r[13] = addr;
@@ -1383,8 +1391,8 @@ impl Cpu {
             let list = op & 0xFF;
             if list == 0 {
                 if load {
-                    self.r[15] = bus.read32(self.r[rb]);
-                    self.branch_to(self.r[15]);
+                    let v = bus.read32(self.r[rb]);
+                    self.branch_to(bus, v);
                 } else {
                     bus.write32(self.r[rb], self.reg(15).wrapping_add(2));
                 }
@@ -1441,6 +1449,7 @@ impl Cpu {
                 off <<= 1;
                 // target = PC+4 + off; r15 after fetch = PC+2, so +2 more
                 self.r[15] = self.r[15].wrapping_add(2).wrapping_add(off as u32);
+                bus.last_gp_addr = 0xFFFF_FFFF;
                 return 3;
             }
             return 1;
@@ -1453,6 +1462,7 @@ impl Cpu {
             }
             off <<= 1;
             self.r[15] = self.r[15].wrapping_add(2).wrapping_add(off as u32);
+            bus.last_gp_addr = 0xFFFF_FFFF;
             return 3;
         }
         // BL long
@@ -1469,6 +1479,7 @@ impl Cpu {
                 let target = self.r[14].wrapping_add(off << 1);
                 self.r[14] = next | 1;
                 self.r[15] = target & !1;
+                bus.last_gp_addr = 0xFFFF_FFFF;
                 return 3;
             }
             return 1;

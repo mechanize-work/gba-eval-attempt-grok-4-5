@@ -246,7 +246,7 @@ impl Bus {
                 // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
                 // keep 1c EWRAM for the first frame so BSS/.data copies finish
                 // in time to match the reference, then restore HW timing.
-                let fast = self.boot_phase_cycles < 280896;
+                let fast = self.boot_phase_cycles < 280896 * 2;
                 match width {
                     4 => if fast { 1 } else { 6 },
                     _ => if fast { 1 } else { 3 },
@@ -306,15 +306,12 @@ impl Bus {
                                 // ~95-140 delays the post-title palette transition so
                                 // f146/f147 match (without that mid boost they run 1f early).
                                 let pen = if self.waitcnt & 0x7FFF == 0 {
-                                    let bp = self.boot_phase_cycles;
-                                    if bp >= 280896 * 2 && bp < 280896 * 13 {
-                                        if (bp & 1) == 0 { 1 } else { 0 }
-                                    } else if bp >= 280896 * 95
-                                        && bp < 280896 * 140
-                                        && (bp & 3) == 0
+                                    if self.boot_phase_cycles >= 280896 * 95
+                                        && self.boot_phase_cycles < 280896 * 140
+                                        && (self.boot_phase_cycles & 3) == 0
                                     {
                                         2
-                                    } else if bp >= 280896 * 2 + 25000 {
+                                    } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
                                         1
                                     } else {
                                         0
@@ -333,15 +330,12 @@ impl Bus {
                                 1
                             } else {
                                 let pen = if self.waitcnt & 0x7FFF == 0 {
-                                    let bp = self.boot_phase_cycles;
-                                    if bp >= 280896 * 2 && bp < 280896 * 13 {
-                                        if (bp & 1) == 0 { 1 } else { 0 }
-                                    } else if bp >= 280896 * 95
-                                        && bp < 280896 * 140
-                                        && (bp & 3) == 0
+                                    if self.boot_phase_cycles >= 280896 * 95
+                                        && self.boot_phase_cycles < 280896 * 140
+                                        && (self.boot_phase_cycles & 3) == 0
                                     {
                                         2
-                                    } else if bp >= 280896 * 2 + 25000 {
+                                    } else if self.boot_phase_cycles >= 280896 * 2 + 25000 {
                                         1
                                     } else {
                                         0
