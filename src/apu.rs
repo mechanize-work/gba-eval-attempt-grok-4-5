@@ -93,12 +93,11 @@ pub struct Apu {
     filt_l: i32,
     filt_r: i32,
 
-    /// DC blocker state (y[n] = x[n] - x[n-1] + R y[n-1]).
-    /// Mesen dumps sit at ~0 mean; raw FIFO mix often has a few LSBs of DC.
-    dc_x_l: i32,
-    dc_x_r: i32,
-    dc_y_l: i32,
-    dc_y_r: i32,
+    /// Slow DC tracker in 8.8 fixed point (value * 256). Integer EMA with
+    /// plain `/512` stalls once |x-dc| < 512; fixed-point keeps draining
+    /// held-FIFO bias down to exact zero like the oracle.
+    dc_fp_l: i32,
+    dc_fp_r: i32,
 
     /// Output delay line (stereo pairs). Mesen-style dumps sit ~3 frames
     /// (~1664 samples @ 32768 Hz) behind the wall clock; holding that many
@@ -175,10 +174,8 @@ impl Apu {
             pcm_period: 512,
             filt_l: 0,
             filt_r: 0,
-            dc_x_l: 0,
-            dc_x_r: 0,
-            dc_y_l: 0,
-            dc_y_r: 0,
+            dc_fp_l: 0,
+            dc_fp_r: 0,
             out_delay: Vec::new(),
             // 1666 stereo pairs ≈ 3 frames @ 32768 Hz. Pure ZOH + this delay
             // yields ~0.998 full / ~0.995 soft corr vs Mesen on Trogdor.
@@ -832,19 +829,20 @@ impl Apu {
         self.filt_l = l;
         self.filt_r = r;
 
-        // Slow DC tracker (trunc toward 0). Snap when mix is silent so
-        // post-phrase gaps are exact zeros like the oracle.
-        self.dc_x_l += (l - self.dc_x_l) / 512;
-        self.dc_x_r += (r - self.dc_x_r) / 512;
-        l -= self.dc_x_l;
-        r -= self.dc_x_r;
-        if left_m == 0 && right_m == 0 && l.abs() < 8 && r.abs() < 8 {
+        // DC / mild high-pass in 8.8 fixed point.
+        // Oracle plateaus slew ~3–4 counts/sample (857→853→850…); a pure
+        // ZOH is flat. τ ≈ 256 samples (>>8) reproduces that gentle decay
+        // while still nulling held-FIFO bias after phrases.
+        self.dc_fp_l += ((l << 8) - self.dc_fp_l) >> 8;
+        self.dc_fp_r += ((r << 8) - self.dc_fp_r) >> 8;
+        l -= self.dc_fp_l >> 8;
+        r -= self.dc_fp_r >> 8;
+        // Quantize residual floor to 0 (oracle silence is exact 0).
+        if l.abs() <= 2 {
             l = 0;
+        }
+        if r.abs() <= 2 {
             r = 0;
-            self.dc_x_l = 0;
-            self.dc_x_r = 0;
-            self.filt_l = 0;
-            self.filt_r = 0;
         }
 
         let ls = l.clamp(-32768, 32767) as i16;
