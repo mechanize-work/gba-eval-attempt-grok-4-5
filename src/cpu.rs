@@ -172,6 +172,7 @@ impl Cpu {
     }
 
     pub fn step(&mut self, bus: &mut Bus) -> u32 {
+        bus.debug_pc = self.r[15];
         if self.halted {
             // IntrWait completion is owned by Gba::run_until (BIOS-flag wait +
             // forced IRQ). Plain Halt wakes on any IE&IF.

@@ -267,3 +267,43 @@ path = "src/bin/ang_atiming.rs"
 [[bin]]
 name = "ang_noa_peq"
 path = "src/bin/ang_noa_peq.rs"
+
+[[bin]]
+name = "ang_oadma"
+path = "src/bin/ang_oadma.rs"
+
+[[bin]]
+name = "ang_oamfull"
+path = "src/bin/ang_oamfull.rs"
+
+[[bin]]
+name = "ang_ghostborn"
+path = "src/bin/ang_ghostborn.rs"
+
+[[bin]]
+name = "ang_iwr"
+path = "src/bin/ang_iwr.rs"
+
+[[bin]]
+name = "ang_noa_diff"
+path = "src/bin/ang_noa_diff.rs"
+
+[[bin]]
+name = "ang_btn"
+path = "src/bin/ang_btn.rs"
+
+[[bin]]
+name = "ang_oamtrace"
+path = "src/bin/ang_oamtrace.rs"
+
+[[bin]]
+name = "ang_ashort"
+path = "src/bin/ang_ashort.rs"
+
+[[bin]]
+name = "ang_w0494"
+path = "src/bin/ang_w0494.rs"
+
+[[bin]]
+name = "ang_shfill"
+path = "src/bin/ang_shfill.rs"

@@ -109,7 +109,17 @@ pub struct Bus {
     /// `true` once armed; cleared after apply. Must not fire on the arming frame.
     pub pal_clear_pending: bool,
     pub pal_clear_at_line: u16,
+    /// Debug: PC of last instruction (set by CPU each step).
+    pub debug_pc: u32,
+    /// Debug: log IWRAM writes of 0x0494 when true.
+    pub trace_0494: bool,
+    /// Debug: log all IWRAM writes in [trace_lo, trace_hi).
+    pub trace_shadow: bool,
+    pub trace_lo: u32,
+    pub trace_hi: u32,
 }
+
+
 
 impl Bus {
     pub fn new() -> Self {
@@ -173,6 +183,11 @@ impl Bus {
             pal_pending: Vec::new(),
             pal_clear_pending: false,
             pal_clear_at_line: 5,
+            debug_pc: 0,
+            trace_0494: false,
+            trace_shadow: false,
+            trace_lo: 0,
+            trace_hi: 0,
         }
     }
 
@@ -714,6 +729,18 @@ impl Bus {
             }
             0x03 => {
                 let o = (a & 0x7FFF) as usize;
+                if self.trace_0494 && val == 0x0494 {
+                    self.evt_log.push(format!(
+                        "W0494 a={:08X} pc={:08X} vc={} cyc={}",
+                        a, self.debug_pc, self.ppu.vcount, self.cycles
+                    ));
+                }
+                if self.trace_shadow && a >= self.trace_lo && a < self.trace_hi {
+                    self.evt_log.push(format!(
+                        "WSH a={:08X} v={:04X} pc={:08X} vc={} cyc={}",
+                        a, val, self.debug_pc, self.ppu.vcount, self.cycles
+                    ));
+                }
                 self.iwram[o] = val as u8;
                 self.iwram[o + 1] = (val >> 8) as u8;
             }
@@ -816,6 +843,18 @@ impl Bus {
             }
             0x03 => {
                 let o = (a & 0x7FFF) as usize;
+                if self.trace_0494 && val == 0x0494 {
+                    self.evt_log.push(format!(
+                        "W0494 a={:08X} pc={:08X} vc={} cyc={}",
+                        a, self.debug_pc, self.ppu.vcount, self.cycles
+                    ));
+                }
+                if self.trace_shadow && a >= self.trace_lo && a < self.trace_hi {
+                    self.evt_log.push(format!(
+                        "WSH a={:08X} v={:04X} pc={:08X} vc={} cyc={}",
+                        a, val, self.debug_pc, self.ppu.vcount, self.cycles
+                    ));
+                }
                 self.iwram[o] = val as u8;
                 self.iwram[o + 1] = (val >> 8) as u8;
             }
