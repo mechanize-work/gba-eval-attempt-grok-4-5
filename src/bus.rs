@@ -1186,16 +1186,6 @@ impl Bus {
         let old = self.dma_ctrl[ch];
         let was = (old & 0x8000) != 0;
         let now = (val & 0x8000) != 0;
-        #[cfg(not(target_arch = "wasm32"))]
-        if ch >= 1 && ch <= 2 && (was != now || (val & 0x8000) != 0) {
-            let fr = self.cycles / 280896;
-            if fr >= 800 && fr <= 815 {
-                eprintln!(
-                    "DM{}ctrl {:04X}->{:04X} was={} now={} sad={:08X} src={:08X} cyc={} fr={}",
-                    ch, old, val, was, now, self.dma_sad[ch], self.dma_src[ch], self.cycles, fr
-                );
-            }
-        }
         self.dma_ctrl[ch] = val;
         self.write_io16_raw(0xBA + (ch as u32) * 12, val);
         if !was && now {

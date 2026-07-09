@@ -173,15 +173,15 @@ impl Cpu {
 
     pub fn step(&mut self, bus: &mut Bus) -> u32 {
         if self.halted {
-            let wake = if bus.intr_wait_mask != 0 {
-                (bus.if_ & bus.intr_wait_mask) != 0
-            } else {
-                bus.irq_pending() || (bus.ie & bus.if_) != 0
-            };
+            // IntrWait completion is owned by Gba::run_until (BIOS-flag wait +
+            // forced IRQ). Plain Halt wakes on any IE&IF.
+            if bus.intr_wait_mask != 0 {
+                return 1;
+            }
+            let wake = bus.irq_pending() || (bus.ie & bus.if_) != 0;
             if wake {
                 self.halted = false;
                 bus.halt = false;
-                bus.intr_wait_mask = 0;
             } else {
                 return 1;
             }
@@ -364,43 +364,40 @@ impl Cpu {
         }
     }
 
-    /// IntrWait: optionally discard old flags, OR mask into IE, IME=1, halt
-    /// until one of the *requested* IRQs is pending (not any IE&IF — timer IRQs
-    /// must not end a VBlank wait or the game main loop double-steps).
+    /// IntrWait — match real BIOS (SWI 0x04 at 0x244):
+    ///   * clear_flag only clears the BIOS check mirror at 0x03FFFFF8, never IF
+    ///   * IME=1, CPSR.I cleared (IRQs enabled)
+    ///   * halt until (BIOS_flags & mask) != 0, then clear those flag bits
     ///
-    /// Real BIOS waits on the BIOS interrupt-check mirror at 0x03FFFFF8 (set by
-    /// the IRQ handler). We wait on `IF & mask` which is set before the handler
-    /// runs; on wake we also clear the BIOS mirror bits (as real IntrWait does
-    /// on return) so a subsequent clear_flag=0 wait does not spuriously return.
+    /// Waiting on IF (and clearing IF) was wrong: a VBlank that latched IF while
+    /// IME was off would be discarded, so the game VBlank ISR (DMA FIFO reload)
+    /// ran one frame late — TG audio cliff after f811. Real IntrWait leaves IF
+    /// set; enabling IME lets the pending IRQ run, which ORs IF into BIOS flags
+    /// and runs the user handler before the wait completes.
     fn hle_intr_wait(&mut self, bus: &mut Bus, clear_flag: u32, irq_mask: u32) {
         let mask = (irq_mask as u16) & 0x3FFF;
         if mask == 0 {
             return;
         }
+        // Real BIOS never writes IF here — only 0x03FFFFF8.
+        let lo = bus.iwram[0x7FF8];
+        let hi = bus.iwram[0x7FF9];
+        let bios_flags = lo as u16 | ((hi as u16) << 8);
         if clear_flag != 0 {
-            bus.if_ &= !mask;
-            // Also clear the BIOS interrupt-check flags the stub IRQ handler
-            // maintains at 0x03FFFFF8 (mirrored IWRAM).
-            let lo = bus.iwram[0x7FF8];
-            let hi = bus.iwram[0x7FF9];
-            let cur = lo as u16 | ((hi as u16) << 8);
-            let n = cur & !mask;
+            let n = bios_flags & !mask;
             bus.iwram[0x7FF8] = n as u8;
             bus.iwram[0x7FF9] = (n >> 8) as u8;
-        } else {
-            // clear_flag=0: return immediately if BIOS flag or IF already has bits.
-            let lo = bus.iwram[0x7FF8];
-            let hi = bus.iwram[0x7FF9];
-            let bios_flags = lo as u16 | ((hi as u16) << 8);
-            if (bios_flags & mask) != 0 || (bus.if_ & mask) != 0 {
-                let n = bios_flags & !mask;
-                bus.iwram[0x7FF8] = n as u8;
-                bus.iwram[0x7FF9] = (n >> 8) as u8;
-                return;
-            }
+        } else if (bios_flags & mask) != 0 {
+            // clear_flag=0: return immediately if BIOS flag already set.
+            let n = bios_flags & !mask;
+            bus.iwram[0x7FF8] = n as u8;
+            bus.iwram[0x7FF9] = (n >> 8) as u8;
+            return;
         }
         bus.ie |= mask;
         bus.ime = true;
+        // Real BIOS: MSR cpsr_c, #0x1F — system mode, I-bit clear.
+        self.cpsr &= !I;
         bus.intr_wait_mask = mask;
         bus.halt = true;
         self.halted = true;

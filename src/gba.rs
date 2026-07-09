@@ -212,63 +212,43 @@ impl Gba {
     /// at most one instruction / DMA burst).
     fn run_until(&mut self, target: u64) {
         while self.bus.cycles < target {
-            // HALT: CPU paused until (IE & IF) != 0. Advance in small slices so
-            // timers/APU/FIFO keep ticking and can raise IRQs mid-halt.
+            // HALT / IntrWait. Advance in small slices so timers/APU/FIFO keep
+            // ticking and can raise IRQs mid-halt.
             if self.cpu.halted || self.bus.halt {
-                let ie_if = self.bus.ie & self.bus.if_;
-                let wake = if self.bus.intr_wait_mask != 0 {
-                    // IntrWait: only the requested IRQ bits end the wait.
-                    (self.bus.if_ & self.bus.intr_wait_mask) != 0
-                } else {
-                    // Plain Halt: any enabled IRQ pending (even if CPSR.I set)
-                    ie_if != 0
-                };
-                if wake {
-                    // Real IntrWait clears matching BIOS check flags on return.
-                    if self.bus.intr_wait_mask != 0 {
-                        let m = self.bus.intr_wait_mask;
-                        let lo = self.bus.iwram[0x7FF8];
-                        let hi = self.bus.iwram[0x7FF9];
-                        let cur = lo as u16 | ((hi as u16) << 8);
-                        let n = cur & !m;
+                if self.bus.intr_wait_mask != 0 {
+                    // Real IntrWait loops: Halt → IRQ (sets BIOS flags) → check
+                    // flags. Complete only when (BIOS_flags & mask) != 0.
+                    let m = self.bus.intr_wait_mask;
+                    let lo = self.bus.iwram[0x7FF8];
+                    let hi = self.bus.iwram[0x7FF9];
+                    let bios_flags = lo as u16 | ((hi as u16) << 8);
+                    if (bios_flags & m) != 0 {
+                        let n = bios_flags & !m;
                         self.bus.iwram[0x7FF8] = n as u8;
                         self.bus.iwram[0x7FF9] = (n >> 8) as u8;
+                        self.cpu.halted = false;
+                        self.bus.halt = false;
+                        self.bus.intr_wait_mask = 0;
+                        // fall through — resume at instruction after SWI
+                    } else if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
+                        // Leave halt so the pending IRQ can run (sets flags).
+                        // Keep intr_wait_mask; re-halt after IRQ if still needed.
+                        self.cpu.halted = false;
+                        self.bus.halt = false;
+                    } else {
+                        self.halt_advance(target);
+                        continue;
                     }
-                    self.cpu.halted = false;
-                    self.bus.halt = false;
-                    self.bus.intr_wait_mask = 0;
                 } else {
-                    // Smaller slices when a sound FIFO timer is running so
-                    // DirectSound pops stay tightly paced with the sample clock.
-                    let fifo_tm = (self.bus.tm_ctrl[0] & 0x80 != 0)
-                        || (self.bus.tm_ctrl[1] & 0x80 != 0);
-                    let remain = (target - self.bus.cycles).min(u32::MAX as u64) as u32;
-                    let step = remain.min(if fifo_tm { 4 } else { 64 });
-                    if step == 0 {
-                        break;
+                    // Plain Halt: any enabled IRQ pending (even if CPSR.I set)
+                    let ie_if = self.bus.ie & self.bus.if_;
+                    if ie_if != 0 {
+                        self.cpu.halted = false;
+                        self.bus.halt = false;
+                    } else {
+                        self.halt_advance(target);
+                        continue;
                     }
-                    let c0 = self.bus.cycles;
-                    self.bus.advance_wall_cycles(step);
-                    // Same catch-up loop as the active path so FIFO DMA time
-                    // is never missing from the sample clock.
-                    let mut caught = c0;
-                    for _ in 0..16 {
-                        let now = self.bus.cycles;
-                        if now > caught {
-                            let d = (now - caught) as u32;
-                            self.bus.tick_timers(d);
-                            self.bus.apu.tick(d);
-                            let _ = self.bus.take_dma_cycles();
-                            caught = caught.wrapping_add(d as u64);
-                        } else {
-                            self.bus.check_fifo_dma();
-                            let _ = self.bus.take_dma_cycles();
-                            if self.bus.cycles == now {
-                                break;
-                            }
-                        }
-                    }
-                    continue;
                 }
             }
 
@@ -312,8 +292,61 @@ impl Gba {
             if self.bus.halt {
                 self.cpu.halted = true;
             }
+            // IntrWait: after leaving IRQ (or any non-IRQ step), either finish
+            // when BIOS flags match or re-enter halt for another iteration.
+            if self.bus.intr_wait_mask != 0 {
+                let mode = self.cpu.cpsr & 0x1F;
+                if mode != 0x12 {
+                    // not IRQ mode
+                    let m = self.bus.intr_wait_mask;
+                    let lo = self.bus.iwram[0x7FF8];
+                    let hi = self.bus.iwram[0x7FF9];
+                    let bios_flags = lo as u16 | ((hi as u16) << 8);
+                    if (bios_flags & m) != 0 {
+                        let n = bios_flags & !m;
+                        self.bus.iwram[0x7FF8] = n as u8;
+                        self.bus.iwram[0x7FF9] = (n >> 8) as u8;
+                        self.bus.intr_wait_mask = 0;
+                        self.cpu.halted = false;
+                        self.bus.halt = false;
+                    } else if !self.cpu.halted {
+                        self.cpu.halted = true;
+                        self.bus.halt = true;
+                    }
+                }
+            }
             // Keypad IRQ
             self.poll_keypad_irq();
+        }
+    }
+
+    /// Advance timers/APU while CPU is halted (shared by Halt and IntrWait).
+    fn halt_advance(&mut self, target: u64) {
+        let fifo_tm =
+            (self.bus.tm_ctrl[0] & 0x80 != 0) || (self.bus.tm_ctrl[1] & 0x80 != 0);
+        let remain = (target - self.bus.cycles).min(u32::MAX as u64) as u32;
+        let step = remain.min(if fifo_tm { 4 } else { 64 });
+        if step == 0 {
+            return;
+        }
+        let c0 = self.bus.cycles;
+        self.bus.advance_wall_cycles(step);
+        let mut caught = c0;
+        for _ in 0..16 {
+            let now = self.bus.cycles;
+            if now > caught {
+                let d = (now - caught) as u32;
+                self.bus.tick_timers(d);
+                self.bus.apu.tick(d);
+                let _ = self.bus.take_dma_cycles();
+                caught = caught.wrapping_add(d as u64);
+            } else {
+                self.bus.check_fifo_dma();
+                let _ = self.bus.take_dma_cycles();
+                if self.bus.cycles == now {
+                    break;
+                }
+            }
         }
     }
 
