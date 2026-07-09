@@ -625,6 +625,14 @@ name = "ang_mosformula"
 path = "src/bin/ang_mosformula.rs"
 
 [[bin]]
+name = "ang_extpeq"
+path = "src/bin/ang_extpeq.rs"
+
+[[bin]]
+name = "ang_a200"
+path = "src/bin/ang_a200.rs"
+
+[[bin]]
 name = "ang_sprbg"
 path = "src/bin/ang_sprbg.rs"
 
