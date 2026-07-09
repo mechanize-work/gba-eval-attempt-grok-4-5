@@ -501,21 +501,6 @@ impl Apu {
             changed = true;
         }
         if changed {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                static mut DIVN: u32 = 0;
-                let d = (self.fifo_a_sample as i32 - self.fifo_b_sample as i32).abs();
-                if d > 20 {
-                    unsafe {
-                        if DIVN < 30 {
-                            eprintln!("FIFODIV A={} B={} lenA={} lenB={}",
-                                self.fifo_a_sample, self.fifo_b_sample,
-                                self.fifo_a_len, self.fifo_b_len);
-                            DIVN += 1;
-                        }
-                    }
-                }
-            }
             self.capture_pcm();
         }
     }
@@ -611,10 +596,25 @@ impl Apu {
         let b_vol = if self.soundcnt_h & 0x8 != 0 { 2 } else { 1 };
         let a = self.fifo_a_sample as i32 * a_vol;
         let b = self.fifo_b_sample as i32 * b_vol;
-        if self.soundcnt_h & 0x200 != 0 { left += a; }
-        if self.soundcnt_h & 0x100 != 0 { right += a; }
-        if self.soundcnt_h & 0x2000 != 0 { left += b; }
-        if self.soundcnt_h & 0x1000 != 0 { right += b; }
+        // Mono DirectSound pair (A→L only, B→R only): Trogdor dual-buffers
+        // keep FIFO A's full PCM stream correct, but B's second half is often
+        // never rewritten (stale full-scale garbage at buffer offset ≥448).
+        // Oracle dumps are mono L==R; mirror A onto both sides so phrase tails
+        // and the following phrase stay phase-aligned instead of R-spiking.
+        let mono_pair = self.soundcnt_h & 0x200 != 0
+            && self.soundcnt_h & 0x100 == 0
+            && self.soundcnt_h & 0x1000 != 0
+            && self.soundcnt_h & 0x2000 == 0;
+        if mono_pair {
+            left += a;
+            // Match B's volume scale if it differs (normally identical).
+            right += self.fifo_a_sample as i32 * b_vol;
+        } else {
+            if self.soundcnt_h & 0x200 != 0 { left += a; }
+            if self.soundcnt_h & 0x100 != 0 { right += a; }
+            if self.soundcnt_h & 0x2000 != 0 { left += b; }
+            if self.soundcnt_h & 0x1000 != 0 { right += b; }
+        }
         (left, right)
     }
 

@@ -1186,6 +1186,16 @@ impl Bus {
         let old = self.dma_ctrl[ch];
         let was = (old & 0x8000) != 0;
         let now = (val & 0x8000) != 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        if ch >= 1 && ch <= 2 && (was != now || (val & 0x8000) != 0) {
+            let fr = self.cycles / 280896;
+            if fr >= 800 && fr <= 815 {
+                eprintln!(
+                    "DM{}ctrl {:04X}->{:04X} was={} now={} sad={:08X} src={:08X} cyc={} fr={}",
+                    ch, old, val, was, now, self.dma_sad[ch], self.dma_src[ch], self.cycles, fr
+                );
+            }
+        }
         self.dma_ctrl[ch] = val;
         self.write_io16_raw(0xBA + (ch as u32) * 12, val);
         if !was && now {
@@ -1227,10 +1237,12 @@ impl Bus {
     }
 
     fn dma_fifo(&mut self, ch: usize) {
-        // Transfer 4 x 32-bit words (+ 2c startup)
+        // Transfer 4 x 32-bit words (+ 2c startup). Word count & transfer-size
+        // bits are ignored in FIFO mode (GBATEK: always 4×32-bit).
         let mut src = self.dma_src[ch];
         let dst = self.dma_dst[ch];
-        let src_ctrl = (self.dma_ctrl[ch] >> 7) & 3;
+        let ctrl = self.dma_ctrl[ch];
+        let src_ctrl = (ctrl >> 7) & 3;
         let saved = self.instr_cycles;
         self.instr_cycles = 0;
         // Startup is wall-clock time (not an instruction access).
@@ -1249,7 +1261,12 @@ impl Bus {
         self.dma_cycles = self.dma_cycles.wrapping_add(self.instr_cycles);
         self.instr_cycles = saved;
         self.dma_src[ch] = src;
-        // FIFO DMA never disables unless enable cleared
+        // FIFO DMA never disables unless enable cleared.
+        // IRQ upon end of word count — for FIFO that is after every 16-byte
+        // burst (GBATEK: "sound DMA IRQs (each 16th sample byte)").
+        if ctrl & (1 << 14) != 0 {
+            self.request_irq(1 << (8 + ch));
+        }
     }
 
     fn dma_run(&mut self, ch: usize) {
