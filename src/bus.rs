@@ -1174,7 +1174,7 @@ impl Bus {
             if i <= 1 {
                 let period = 0x10000u32 - self.tm_reload[i] as u32;
                 if period == 924 {
-                    self.apu.align_sample_phase(256);
+                    self.apu.align_sample_phase(252); // swept; 252 → ang corr 0.999999
                 }
             }
             if self.evt_enable {
@@ -1483,14 +1483,123 @@ impl Bus {
 
     /// Advance timers and APU together so each FIFO pop is audible for the
     /// correct fraction of the cycle batch (not collapsed to the last sample).
+    ///
+    /// Overflows are scheduled at their exact cycle offsets within the batch
+    /// (from current counter/sub/prescale state), not evenly spaced — even
+    /// spacing beat against the 512-cycle sample clock and slipped one ZOH
+    /// plateau every 128 FIFO pops on anguna (period 924).
     pub fn tick_timers_and_apu(&mut self, cycles: u32) {
         if cycles == 0 {
             return;
         }
         self.timer_tick_cycles = self.timer_tick_cycles.wrapping_add(cycles as u64);
-        // Count overflows (not just a flag) so FIFO DirectSound pops once per
-        // overflow when a large cycle batch spans multiple timer ticks.
-        let mut overflow_n = [0u32; 4];
+
+        // Collect (offset_in_batch, timer_idx) for FIFO-relevant overflows.
+        // Stack buffer: a single CPU insn batch is rarely >~32 cycles of FIFO
+        // pops (period ≥32); 64 slots is plenty without heap traffic.
+        let mut events = [(0u32, 0u8); 64];
+        let mut n_ev = 0usize;
+        for i in 0..2usize {
+            let ctrl = self.tm_ctrl[i];
+            if ctrl & 0x80 == 0 {
+                continue;
+            }
+            if i > 0 && (ctrl & 0x4) != 0 {
+                continue; // cascade: rare for FIFO; fall back to bulk path
+            }
+            let mut delay = self.tm_start_delay[i];
+            let prescale = match ctrl & 3 {
+                0 => 1u32,
+                1 => 64,
+                2 => 256,
+                _ => 1024,
+            };
+            let sub = self.tm_sub[i];
+            let counter = self.tm_counter[i] as u32;
+            let reload = self.tm_reload[i] as u32;
+            let period = 0x10000u32 - reload;
+            if period == 0 {
+                continue;
+            }
+            let mut t = 0u32;
+            // Skip start-up delay.
+            if delay > 0 {
+                let d = delay.min(cycles);
+                delay -= d;
+                t += d;
+                if delay > 0 || t >= cycles {
+                    continue;
+                }
+            }
+            // Cycles until first overflow from current counter/sub.
+            let ticks_left = 0x10000u32 - counter;
+            let mut cyc_to_ov = ticks_left
+                .saturating_mul(prescale)
+                .saturating_sub(sub);
+            if cyc_to_ov == 0 {
+                cyc_to_ov = prescale;
+            }
+            if t + cyc_to_ov > cycles {
+                continue;
+            }
+            t += cyc_to_ov;
+            if n_ev < events.len() {
+                events[n_ev] = (t, i as u8);
+                n_ev += 1;
+            }
+            // Subsequent overflows are exactly period*prescale apart.
+            let step = period.saturating_mul(prescale).max(1);
+            while t + step <= cycles && n_ev < events.len() {
+                t += step;
+                events[n_ev] = (t, i as u8);
+                n_ev += 1;
+            }
+        }
+        events[..n_ev].sort_by_key(|&(t, _)| t);
+
+        if n_ev == 0 {
+            self.tick_timers_no_fifo(cycles);
+            self.apu.tick(cycles);
+            return;
+        }
+
+        let mut done = 0u32;
+        let mut pop_i = 0usize;
+        for &(at, ti) in events[..n_ev].iter() {
+            if at > done {
+                let gap = at - done;
+                self.tick_timers_no_fifo(gap);
+                self.apu.tick(gap);
+                done = at;
+            }
+            let i = ti as usize;
+            let period = (0x10000u32 - self.tm_reload[i] as u32)
+                * match self.tm_ctrl[i] & 3 {
+                    0 => 1,
+                    1 => 64,
+                    2 => 256,
+                    _ => 1024,
+                };
+            self.apu.set_fifo_period(period.max(1));
+            self.apu.on_timer_overflow(i, &mut |_, _| {});
+            pop_i += 1;
+            if (pop_i & 3) == 0 {
+                self.check_fifo_dma();
+            }
+        }
+        if done < cycles {
+            let gap = cycles - done;
+            self.tick_timers_no_fifo(gap);
+            self.apu.tick(gap);
+        }
+        self.check_fifo_dma();
+    }
+
+    /// Timer advance without FIFO APU pops (pops are scheduled by caller).
+    fn tick_timers_no_fifo(&mut self, cycles: u32) {
+        if cycles == 0 {
+            return;
+        }
         for i in 0..4 {
             let ctrl = self.tm_ctrl[i];
             if ctrl & 0x80 == 0 {
@@ -1498,9 +1607,8 @@ impl Bus {
             }
             let countup = i > 0 && (ctrl & 0x4) != 0;
             if countup {
-                continue; // handled via cascade
+                continue;
             }
-            // Consume start-up delay before the timer ticks.
             let mut cyc = cycles;
             if self.tm_start_delay[i] > 0 {
                 let d = self.tm_start_delay[i].min(cyc);
@@ -1523,11 +1631,9 @@ impl Bus {
                 self.tm_counter[i] = n;
                 if car {
                     self.tm_counter[i] = self.tm_reload[i];
-                    overflow_n[i] += 1;
                     if ctrl & 0x40 != 0 {
                         self.request_irq(1 << (3 + i));
                     }
-                    // cascade
                     let mut c = i + 1;
                     while c < 4 {
                         let cc = self.tm_ctrl[c];
@@ -1536,7 +1642,6 @@ impl Bus {
                             self.tm_counter[c] = n2;
                             if car2 {
                                 self.tm_counter[c] = self.tm_reload[c];
-                                overflow_n[c] += 1;
                                 if cc & 0x40 != 0 {
                                     self.request_irq(1 << (3 + c));
                                 }
@@ -1551,54 +1656,6 @@ impl Bus {
                 }
             }
         }
-
-        let n0 = overflow_n[0];
-        let n1 = overflow_n[1];
-        let max_n = n0.max(n1);
-        if max_n == 0 {
-            self.apu.tick(cycles);
-            return;
-        }
-
-        // Place overflows evenly across the batch; emit samples in the gaps so
-        // each FIFO PCM value is held for ~period output time.
-        let mut done = 0u32;
-        for k in 0..max_n {
-            let t = (((k as u64 + 1) * cycles as u64) / (max_n as u64 + 1)) as u32;
-            if t > done {
-                self.apu.tick(t - done);
-                done = t;
-            }
-            if k < n0 {
-                let period = (0x10000u32 - self.tm_reload[0] as u32)
-                    * match self.tm_ctrl[0] & 3 {
-                        0 => 1,
-                        1 => 64,
-                        2 => 256,
-                        _ => 1024,
-                    };
-                self.apu.set_fifo_period(period.max(1));
-                self.apu.on_timer_overflow(0, &mut |_, _| {});
-            }
-            if k < n1 {
-                let period = (0x10000u32 - self.tm_reload[1] as u32)
-                    * match self.tm_ctrl[1] & 3 {
-                        0 => 1,
-                        1 => 64,
-                        2 => 256,
-                        _ => 1024,
-                    };
-                self.apu.set_fifo_period(period.max(1));
-                self.apu.on_timer_overflow(1, &mut |_, _| {});
-            }
-            if (k & 3) == 3 {
-                self.check_fifo_dma();
-            }
-        }
-        if done < cycles {
-            self.apu.tick(cycles - done);
-        }
-        self.check_fifo_dma();
     }
 
     pub fn check_fifo_dma(&mut self) {

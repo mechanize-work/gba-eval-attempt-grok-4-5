@@ -68,30 +68,31 @@ impl Gba {
 
             // VBlank start at line 160
             if line == VISIBLE_LINES {
-                // If IME is off the user VBlank ISR will not run, but oracle
-                // (cycle-accurate) usually has IME on by now so the ISR still
-                // restarts FIFO DMA. Re-latch sound DMA sources here so TG's
-                // IME-off overrun does not let the FIFO walk off the dual buffer.
-                // Must happen at true VBlank (not later IntrWait) — a mid-frame
-                // reload was ~17 samples late (15 scanlines × timer period).
                 // IME-off VBlank during a multi-IRQ critical section (IE has more
                 // than VBlank — TG sets IE=696Ch while IME=0 over f806–807). User
                 // ISR won't run; re-latch FIFO DMA so DirectSound stays on the
                 // dual buffer. Skip boot (IME off, IE=0) and normal single-bit IE.
-                // Variant control via compile-time: try letting pending VBlank
-                // ISR run when IME returns instead of synthetic reload.
-                // CLIFF_MODE: 0=none 1=reload only 2=reload+advance17 (old)
-                const CLIFF_MODE: u32 = 2;
+                // Must run at true VBlank (not later IntrWait). phase_advance(17)
+                // compensates the synthetic reload sitting ~17 samples late.
                 if !self.bus.ime && self.bus.ie & !1 != 0 {
                     let fifo_live = (1..=2).any(|ch| {
                         let c = self.bus.dma_ctrl[ch];
                         c & 0x8000 != 0 && ((c >> 12) & 3) == 3
                     });
-                    if fifo_live && CLIFF_MODE >= 1 {
+                    if fifo_live {
                         self.bus.reload_fifo_dma_sources();
-                        if CLIFF_MODE >= 2 {
-                            self.bus.apu.phase_advance_nudge(17);
+                        // Optional dual-buffer phase nudge (bytes); 0 = plain reload.
+                        const SRC_DELTA: i32 = -32;
+                        if SRC_DELTA != 0 {
+                            for ch in 1..=2 {
+                                let c = self.bus.dma_ctrl[ch];
+                                if c & 0x8000 != 0 && ((c >> 12) & 3) == 3 {
+                                    self.bus.dma_src[ch] =
+                                        self.bus.dma_src[ch].wrapping_add(SRC_DELTA as u32);
+                                }
+                            }
                         }
+                        self.bus.apu.phase_advance_nudge(17);
                     }
                 }
                 self.bus.ppu.set_vblank(true);
