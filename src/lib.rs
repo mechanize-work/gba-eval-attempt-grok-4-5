@@ -289,10 +289,11 @@ pub fn gba_debug_sound(h: &EmuHandle) -> String {
     let b = &h.0.bus;
     let a = &b.apu;
     format!(
-        "L={:04X} H={:04X} X={:04X} BIAS={:04X} fifoA={} fifoB={} rate={} samp={} TM0c={:04X} TM0r={:04X} TM0ctrl={:04X} DM1={:04X} DM2={:04X}",
+        "L={:04X} H={:04X} X={:04X} BIAS={:04X} fifoA={} fifoB={} As={} Bs={} rate={} TM0c={:04X} TM0r={:04X} DM1={:04X} DM2={:04X} src1={:08X} src2={:08X} dst1={:08X} dst2={:08X}",
         a.snd_l(), a.snd_h(), a.snd_x(), a.snd_bias(),
-        a.fifo_a_len(), a.fifo_b_len(), a.sample_rate_hz(), a.sample_count,
-        b.tm_counter[0], b.tm_reload[0], b.tm_ctrl[0], b.dma_ctrl[1], b.dma_ctrl[2]
+        a.fifo_a_len(), a.fifo_b_len(), a.fifo_a_samp(), a.fifo_b_samp(), a.sample_rate_hz(),
+        b.tm_counter[0], b.tm_reload[0], b.dma_ctrl[1], b.dma_ctrl[2],
+        b.dma_src[1], b.dma_src[2], b.dma_dst[1], b.dma_dst[2]
     )
 }
 
@@ -377,3 +378,15 @@ pub fn gba_count_ram_diffs(a: &EmuHandle, b: &EmuHandle) -> (u32, u32, u32) {
     (iw, ew, vr)
 }
 
+
+pub fn gba_dump_ewram_at(h: &EmuHandle, addr: u32, n: usize) -> String {
+    let b = &h.0.bus;
+    let mut s = String::new();
+    for i in 0..n {
+        let a = addr.wrapping_add(i as u32);
+        let off = (a & 0x3FFFF) as usize;
+        s.push_str(&format!("{:02X}", b.ewram[off]));
+        if i+1 < n { s.push(' '); }
+    }
+    s
+}

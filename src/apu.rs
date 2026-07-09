@@ -205,6 +205,8 @@ impl Apu {
     pub fn fifo_a_len(&self) -> usize {
         self.fifo_a_len
     }
+    pub fn fifo_a_samp(&self) -> i8 { self.fifo_a_sample }
+    pub fn fifo_b_samp(&self) -> i8 { self.fifo_b_sample }
     pub fn fifo_b_len(&self) -> usize {
         self.fifo_b_len
     }
@@ -312,16 +314,23 @@ impl Apu {
             }
             0x080 => self.soundcnt_l = val,
             0x082 => {
-                // Reset FIFO bits
+                // FIFO reset: clear length, ring, and held sample.
                 if val & 0x0800 != 0 {
                     self.fifo_a_len = 0;
                     self.fifo_a_idx = 0;
+                    self.fifo_a_sample = 0;
+                    self.fifo_a = [0; FIFO_CAP];
                 }
                 if val & 0x8000 != 0 {
                     self.fifo_b_len = 0;
                     self.fifo_b_idx = 0;
+                    self.fifo_b_sample = 0;
+                    self.fifo_b = [0; FIFO_CAP];
                 }
                 self.soundcnt_h = val & !0x8800;
+                if val & 0x8800 != 0 {
+                    self.capture_pcm();
+                }
             }
             0x084 => {
                 self.soundcnt_x = val & 0x80;
@@ -492,6 +501,21 @@ impl Apu {
             changed = true;
         }
         if changed {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                static mut DIVN: u32 = 0;
+                let d = (self.fifo_a_sample as i32 - self.fifo_b_sample as i32).abs();
+                if d > 20 {
+                    unsafe {
+                        if DIVN < 30 {
+                            eprintln!("FIFODIV A={} B={} lenA={} lenB={}",
+                                self.fifo_a_sample, self.fifo_b_sample,
+                                self.fifo_a_len, self.fifo_b_len);
+                            DIVN += 1;
+                        }
+                    }
+                }
+            }
             self.capture_pcm();
         }
     }
