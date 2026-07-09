@@ -203,3 +203,31 @@ path = "src/bin/ang_bg2g.rs"
 [[bin]]
 name = "ang_lyr691"
 path = "src/bin/ang_lyr691.rs"
+
+[[bin]]
+name = "ang_mosdma"
+path = "src/bin/ang_mosdma.rs"
+
+[[bin]]
+name = "ang_pal691"
+path = "src/bin/ang_pal691.rs"
+
+[[bin]]
+name = "ang_scan"
+path = "src/bin/ang_scan.rs"
+
+[[bin]]
+name = "ang_edump"
+path = "src/bin/ang_edump.rs"
+
+[[bin]]
+name = "ang_raw691"
+path = "src/bin/ang_raw691.rs"
+
+[[bin]]
+name = "xniq_vid"
+path = "src/bin/xniq_vid.rs"
+
+[[bin]]
+name = "ang_postmos"
+path = "src/bin/ang_postmos.rs"
