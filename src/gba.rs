@@ -285,12 +285,14 @@ impl Gba {
                 }
             }
 
-            // Check IRQ before instruction
+            // Baseline before IRQ entry so its residual cycles still tick
+            // timers/APU (was dropping 1 timer tick per VBlank IRQ → FIFO
+            // phase drift of ~1 sample/frame on anguna DirectSound).
+            let c0 = self.bus.cycles;
             if self.bus.irq_pending() && self.cpu.cpsr & (1 << 7) == 0 {
                 self.cpu.check_irq(&mut self.bus);
             }
 
-            let c0 = self.bus.cycles;
             let _step = self.cpu.step(&mut self.bus);
             // DMA during the instruction already advanced `cycles`.
             let _ = self.bus.take_dma_cycles();

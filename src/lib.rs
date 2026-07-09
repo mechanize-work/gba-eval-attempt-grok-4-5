@@ -243,6 +243,10 @@ pub fn gba_debug_ppu(h: &EmuHandle) -> String {
 pub fn gba_cycles(h: &EmuHandle) -> u64 {
     h.0.bus.cycles
 }
+
+pub fn gba_timer_tick_cycles(h: &EmuHandle) -> u64 {
+    h.0.bus.timer_tick_cycles
+}
 pub fn gba_step_mut(h: &mut EmuHandle) -> u32 {
     // Properly step with timers? Just CPU step
     let c = h.0.cpu.step(&mut h.0.bus);

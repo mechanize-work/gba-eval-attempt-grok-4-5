@@ -77,6 +77,7 @@ pub struct Bus {
 
     // cycle counter within frame (optional accounting)
     pub cycles: u64,
+    pub timer_tick_cycles: u64,
 
     /// Cycles consumed by the most recent memory access (for timing).
     pub last_access_cycles: u32,
@@ -155,6 +156,7 @@ impl Bus {
             last_bios_read: 0,
             open_bus: 0,
             cycles: 0,
+            timer_tick_cycles: 0,
             last_access_cycles: 1,
             boot_phase_cycles: 0,
             key_irq_state: false,
@@ -1476,6 +1478,7 @@ impl Bus {
         if cycles == 0 {
             return;
         }
+        self.timer_tick_cycles = self.timer_tick_cycles.wrapping_add(cycles as u64);
         // Count overflows (not just a flag) so FIFO DirectSound pops once per
         // overflow when a large cycle batch spans multiple timer ticks.
         let mut overflow_n = [0u32; 4];
