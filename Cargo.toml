@@ -171,3 +171,31 @@ path = "src/bin/ang_mosmix.rs"
 [[bin]]
 name = "ang_post"
 path = "src/bin/ang_post.rs"
+
+[[bin]]
+name = "ang_mostrw"
+path = "src/bin/ang_mostrw.rs"
+
+[[bin]]
+name = "ang_vram735"
+path = "src/bin/ang_vram735.rs"
+
+[[bin]]
+name = "ang_vdiff"
+path = "src/bin/ang_vdiff.rs"
+
+[[bin]]
+name = "ang_bld"
+path = "src/bin/ang_bld.rs"
+
+[[bin]]
+name = "multi_vid"
+path = "src/bin/multi_vid.rs"
+
+[[bin]]
+name = "ang_bg1"
+path = "src/bin/ang_bg1.rs"
+
+[[bin]]
+name = "ang_bg2g"
+path = "src/bin/ang_bg2g.rs"
