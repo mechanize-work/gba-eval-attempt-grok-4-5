@@ -68,6 +68,8 @@ pub struct Bus {
     pub dma_active: [bool; 4],
 
     pub waitcnt: u16,
+    /// Frames remaining of post-WAITCNT ROM pen (another-world first fade phase).
+    pub waitcnt_pen_frames: u16,
     pub last_bios_read: u32,
 
     // open bus
@@ -149,6 +151,7 @@ impl Bus {
             dma_count: [0; 4],
             dma_active: [false; 4],
             waitcnt: 0,
+            waitcnt_pen_frames: 0,
             last_bios_read: 0,
             open_bus: 0,
             cycles: 0,
@@ -213,6 +216,7 @@ impl Bus {
         self.dma_count = [0; 4];
         self.dma_active = [false; 4];
         self.waitcnt = 0;
+        self.waitcnt_pen_frames = 0;
         self.last_bios_read = 0;
         self.open_bus = 0;
         self.cycles = 0;
@@ -362,9 +366,8 @@ impl Bus {
                         }
                         if width == 4 {
                             self.last_gp_addr = a16.wrapping_add(2);
-                            if prefetch_on {
-                                self.prefetch_count = 4;
-                            }
+                            // Prefetch fills only during non-ROM bus time (below),
+                            // not instantly after a ROM access.
                             if self.boot_phase_cycles < 280896 {
                                 2
                             } else {
@@ -396,7 +399,8 @@ impl Bus {
                                 } else {
                                     0
                                 };
-                                let mut cost = 1 + first + 1 + s + pen;
+                                let wc_pen = if self.waitcnt_pen_frames > 0 { 1 } else { 0 };
+                                let mut cost = 1 + first + 1 + s + pen + wc_pen;
                                 if self.post_blank_pen_until != 0
                                     && self.cycles < self.post_blank_pen_until
                                 {
@@ -426,9 +430,6 @@ impl Bus {
                             }
                         } else {
                             self.last_gp_addr = a16;
-                            if prefetch_on {
-                                self.prefetch_count = 8;
-                            }
                             if self.boot_phase_cycles < 280896 {
                                 1
                             } else {
@@ -450,7 +451,8 @@ impl Bus {
                                 } else {
                                     0
                                 };
-                                let mut cost = 1 + first + pen;
+                                let wc_pen = if self.waitcnt_pen_frames > 0 { 1 } else { 0 };
+                                let mut cost = 1 + first + pen + wc_pen;
                                 if self.post_blank_pen_until != 0
                                     && self.cycles < self.post_blank_pen_until
                                 {
@@ -1125,6 +1127,12 @@ impl Bus {
                 self.write_io16_raw(0x202, self.if_);
             }
             0x204 => {
+                // Brief ROM pen after first real WAITCNT program — another-world
+                // first post-boot fade needs ~1 VBlank extra setup latency without
+                // slowing later multi-frame decompress (f589+).
+                if self.waitcnt & 0x7FFF == 0 && val & 0x7FFF != 0 {
+                    self.waitcnt_pen_frames = 12;
+                }
                 self.waitcnt = val;
                 self.write_io16_raw(0x204, val);
             }

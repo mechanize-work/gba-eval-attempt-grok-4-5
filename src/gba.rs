@@ -51,6 +51,9 @@ impl Gba {
 
         self.bus.ppu.latch_affine_at_vblank_end();
         self.bus.ppu.set_vblank(false);
+        if self.bus.waitcnt_pen_frames > 0 {
+            self.bus.waitcnt_pen_frames -= 1;
+        }
 
         for line in 0..TOTAL_LINES {
             let line_base = frame_start + (line as u64) * CPS;

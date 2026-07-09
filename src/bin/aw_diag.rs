@@ -2,26 +2,20 @@ fn main() {
     let rom = std::fs::read("dev-roms/another-world.gba").unwrap();
     let mut h = gba_emu::create_gba();
     gba_emu::gba_load_rom(&mut h, &rom);
-    for f in 0..200u32 {
+    for f in 0..650u32 {
         gba_emu::gba_run_frame(&mut h);
-        if f >= 140 && f <= 185 {
+        if f >= 585 && f <= 620 {
+            let p = &h.0.bus.ppu;
             let fb = gba_emu::gba_framebuffer(&h);
-            let mut nz = 0u32;
+            let nz = fb.iter().filter(|&&px| px & 0xFFFFFF != 0).count();
             let mut uniq = std::collections::HashSet::new();
-            for &px in fb {
-                if px & 0x00FFFFFF != 0 {
-                    nz += 1;
-                }
-                uniq.insert(px);
-            }
-            let d = gba_emu::gba_dispcnt(&h);
-            let pc = gba_emu::gba_cpu_pc(&h);
-            println!("emu f{f}: nz={nz} uniq={} DISPCNT={d:04X} PC={pc:08X} WAIT={:04X}",
-                uniq.len(), gba_emu::gba_waitcnt(&h));
-            if f == 155 || f == 156 || f == 160 || f == 170 || f == 180 {
-                println!("  {}", gba_emu::gba_debug_state(&h, f));
-                println!("  pal {}", gba_emu::gba_debug_pal(&h));
-            }
+            for &px in fb { uniq.insert(px); }
+            println!(
+                "f{} DISPCNT={:04X} PC={:08X} PA={:04X} PD={:04X} X={:08X} Y={:08X} nz={} uniq={} WAIT={:04X} IE={:04X} IME={}",
+                f, p.dispcnt, h.0.cpu.r[15],
+                p.bg_pa[0] as u16, p.bg_pd[0] as u16, p.bg_x[0], p.bg_y[0],
+                nz, uniq.len(), h.0.bus.waitcnt, h.0.bus.ie, h.0.bus.ime,
+            );
         }
     }
 }

@@ -252,12 +252,12 @@ impl Ppu {
             self.render_sprites(line, vram, palette, oam, &mut dots);
         }
 
-        let green_swap = self.dispcnt & 0x10 != 0;
+        // DISPCNT bit 4 is frame-select in modes 4/5; green-swap only otherwise.
+        let green_swap = mode < 4 && self.dispcnt & 0x10 != 0;
         for x in 0..WIDTH {
             let mask = self.window_mask(x as u16, line, &dots);
             let col = self.compose(&dots[x], mask);
             self.framebuffer[base + x] = bgr555_to_abgr(col);
-            // DISPCNT bit 4: green swap — exchange G between adjacent pixels
             if green_swap && (x & 1) == 1 {
                 let a = self.framebuffer[base + x - 1];
                 let b = self.framebuffer[base + x];
@@ -539,57 +539,94 @@ impl Ppu {
         }
     }
 
-    fn render_mode3(&self, line: u16, vram: &[u8], dots: &mut [Dot; WIDTH]) {
-        let y = line as usize;
+    /// Modes 3–5 are full-screen bitmaps drawn through BG2's affine unit.
+    /// Out-of-bounds samples are transparent (backdrop shows through).
+    fn render_mode3(&self, _line: u16, vram: &[u8], dots: &mut [Dot; WIDTH]) {
+        let prio = (self.bgcnt[2] & 3) as u8;
+        let mut rx = self.bg_x_latch[0];
+        let mut ry = self.bg_y_latch[0];
+        let pa = self.bg_pa[0] as i32;
+        let pc = self.bg_pc[0] as i32;
         for x in 0..WIDTH {
-            let off = (y * WIDTH + x) * 2;
+            let ix = rx >> 8;
+            let iy = ry >> 8;
+            rx = rx.wrapping_add(pa);
+            ry = ry.wrapping_add(pc);
+            if ix < 0 || iy < 0 || ix >= WIDTH as i32 || iy >= HEIGHT as i32 {
+                continue;
+            }
+            let off = (iy as usize * WIDTH + ix as usize) * 2;
             let col = read16(vram, off) & 0x7FFF;
             dots[x].put(Pix {
                 color: col,
-                prio: 0,
+                prio,
                 layer: 2,
                 semi: false,
             });
         }
     }
 
-    fn render_mode4(&self, line: u16, vram: &[u8], palette: &[u8], dots: &mut [Dot; WIDTH]) {
+    fn render_mode4(&self, _line: u16, vram: &[u8], palette: &[u8], dots: &mut [Dot; WIDTH]) {
         let frame = if self.dispcnt & 0x10 != 0 {
             0xA000usize
         } else {
             0
         };
-        let y = line as usize;
+        let prio = (self.bgcnt[2] & 3) as u8;
+        let mut rx = self.bg_x_latch[0];
+        let mut ry = self.bg_y_latch[0];
+        let pa = self.bg_pa[0] as i32;
+        let pc = self.bg_pc[0] as i32;
         for x in 0..WIDTH {
-            let idx = vram.get(frame + y * WIDTH + x).copied().unwrap_or(0);
+            let ix = rx >> 8;
+            let iy = ry >> 8;
+            rx = rx.wrapping_add(pa);
+            ry = ry.wrapping_add(pc);
+            if ix < 0 || iy < 0 || ix >= WIDTH as i32 || iy >= HEIGHT as i32 {
+                continue;
+            }
+            let idx = vram
+                .get(frame + iy as usize * WIDTH + ix as usize)
+                .copied()
+                .unwrap_or(0);
             if idx == 0 {
                 continue;
             }
             dots[x].put(Pix {
                 color: read_pal(palette, idx as usize),
-                prio: 0,
+                prio,
                 layer: 2,
                 semi: false,
             });
         }
     }
 
-    fn render_mode5(&self, line: u16, vram: &[u8], dots: &mut [Dot; WIDTH]) {
-        if line >= 128 {
-            return;
-        }
+    fn render_mode5(&self, _line: u16, vram: &[u8], dots: &mut [Dot; WIDTH]) {
         let frame = if self.dispcnt & 0x10 != 0 {
             0xA000usize
         } else {
             0
         };
-        let y = line as usize;
-        for x in 0..160 {
-            let off = frame + (y * 160 + x) * 2;
+        let prio = (self.bgcnt[2] & 3) as u8;
+        let mut rx = self.bg_x_latch[0];
+        let mut ry = self.bg_y_latch[0];
+        let pa = self.bg_pa[0] as i32;
+        let pc = self.bg_pc[0] as i32;
+        const MW: i32 = 160;
+        const MH: i32 = 128;
+        for x in 0..WIDTH {
+            let ix = rx >> 8;
+            let iy = ry >> 8;
+            rx = rx.wrapping_add(pa);
+            ry = ry.wrapping_add(pc);
+            if ix < 0 || iy < 0 || ix >= MW || iy >= MH {
+                continue;
+            }
+            let off = frame + (iy as usize * 160 + ix as usize) * 2;
             let col = read16(vram, off) & 0x7FFF;
             dots[x].put(Pix {
                 color: col,
-                prio: 0,
+                prio,
                 layer: 2,
                 semi: false,
             });
