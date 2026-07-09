@@ -81,17 +81,6 @@ impl Gba {
                     });
                     if fifo_live {
                         self.bus.reload_fifo_dma_sources();
-                        // Optional dual-buffer phase nudge (bytes); 0 = plain reload.
-                        const SRC_DELTA: i32 = -32;
-                        if SRC_DELTA != 0 {
-                            for ch in 1..=2 {
-                                let c = self.bus.dma_ctrl[ch];
-                                if c & 0x8000 != 0 && ((c >> 12) & 3) == 3 {
-                                    self.bus.dma_src[ch] =
-                                        self.bus.dma_src[ch].wrapping_add(SRC_DELTA as u32);
-                                }
-                            }
-                        }
                         self.bus.apu.phase_advance_nudge(17);
                     }
                 }

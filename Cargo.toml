@@ -11,3 +11,71 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[[bin]]
+name = "ang_gp"
+path = "src/bin/ang_gp.rs"
+
+[[bin]]
+name = "ang_st159"
+path = "src/bin/ang_st159.rs"
+
+[[bin]]
+name = "ang_vb"
+path = "src/bin/ang_vb.rs"
+
+[[bin]]
+name = "ang_tm2"
+path = "src/bin/ang_tm2.rs"
+
+[[bin]]
+name = "ang_iwcnt"
+path = "src/bin/ang_iwcnt.rs"
+
+[[bin]]
+name = "ang_boot"
+path = "src/bin/ang_boot.rs"
+
+[[bin]]
+name = "ang_delay"
+path = "src/bin/ang_delay.rs"
+
+[[bin]]
+name = "ang_irqn"
+path = "src/bin/ang_irqn.rs"
+
+[[bin]]
+name = "ang_ram"
+path = "src/bin/ang_ram.rs"
+
+[[bin]]
+name = "ang_cnt"
+path = "src/bin/ang_cnt.rs"
+
+[[bin]]
+name = "ang_ew"
+path = "src/bin/ang_ew.rs"
+
+[[bin]]
+name = "ang_mod"
+path = "src/bin/ang_mod.rs"
+
+[[bin]]
+name = "ang_dma"
+path = "src/bin/ang_dma.rs"
+
+[[bin]]
+name = "ang_halt"
+path = "src/bin/ang_halt.rs"
+
+[[bin]]
+name = "ang_oam"
+path = "src/bin/ang_oam.rs"
+
+[[bin]]
+name = "ang_auto2"
+path = "src/bin/ang_auto2.rs"
+
+[[bin]]
+name = "ang_keypath"
+path = "src/bin/ang_keypath.rs"
