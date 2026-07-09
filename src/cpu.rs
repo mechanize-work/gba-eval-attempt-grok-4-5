@@ -197,8 +197,8 @@ impl Cpu {
             && bus.waitcnt & 0x7FFF == 0
             && _logical >= 2
         {
-            bus.add_internal_cycles(2);
-            mem = mem.wrapping_add(2);
+            bus.add_internal_cycles(1);
+            mem = mem.wrapping_add(1);
         }
         let total = if bus.boot_phase_cycles < 280896 {
             mem

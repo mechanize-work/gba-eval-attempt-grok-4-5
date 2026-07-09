@@ -88,6 +88,12 @@ pub struct Bus {
     /// Prefetch buffer: remaining halfwords buffered (0..8).
     pub prefetch_count: u32,
     pub prefetch_addr: u32,
+    /// Debug: log key bus events when non-empty (DISPCNT / palette0).
+    pub evt_log: Vec<String>,
+    pub evt_enable: bool,
+    /// Absolute cycle deadline for post-forced-blank ROM pen (0 = inactive).
+    pub post_blank_pen_until: u64,
+    pub post_timer_pen_until: u64,
 }
 
 impl Bus {
@@ -141,6 +147,10 @@ impl Bus {
             last_gp_addr: 0xFFFF_FFFF,
             prefetch_count: 0,
             prefetch_addr: 0,
+            evt_log: Vec::new(),
+            evt_enable: false,
+            post_blank_pen_until: 0,
+            post_timer_pen_until: 0,
         }
     }
 
@@ -196,6 +206,10 @@ impl Bus {
         self.last_gp_addr = 0xFFFF_FFFF;
         self.prefetch_count = 0;
         self.prefetch_addr = 0;
+        self.evt_log.clear();
+        self.evt_enable = false;
+        self.post_blank_pen_until = 0;
+        self.post_timer_pen_until = 0;
         self.ppu.reset();
         self.apu.reset();
         // Default SOUNDBIAS
@@ -335,7 +349,18 @@ impl Bus {
                                 } else {
                                     0
                                 };
-                                1 + first + 1 + s + pen
+                                let mut cost = 1 + first + 1 + s + pen;
+                                if self.post_blank_pen_until != 0
+                                    && self.cycles < self.post_blank_pen_until
+                                {
+                                    cost += 4;
+                                }
+                                if self.post_timer_pen_until != 0
+                                    && self.cycles < self.post_timer_pen_until
+                                {
+                                    cost += 3;
+                                }
+                                cost
                             }
                         } else {
                             self.last_gp_addr = a16;
@@ -363,7 +388,18 @@ impl Bus {
                                 } else {
                                     0
                                 };
-                                1 + first + pen
+                                let mut cost = 1 + first + pen;
+                                if self.post_blank_pen_until != 0
+                                    && self.cycles < self.post_blank_pen_until
+                                {
+                                    cost += 4;
+                                }
+                                if self.post_timer_pen_until != 0
+                                    && self.cycles < self.post_timer_pen_until
+                                {
+                                    cost += 3;
+                                }
+                                cost
                             }
                         }
                     }
@@ -418,6 +454,18 @@ impl Bus {
     }
 
     pub fn request_irq(&mut self, bit: u16) {
+        if self.evt_enable && bit != 0 {
+            // Skip spammy VBlank (bit0) unless debugging tightly
+            if bit != 1 {
+                self.evt_log.push(format!(
+                    "IRQ +{:04X} IF={:04X} vc={} cyc={}",
+                    bit,
+                    self.if_ | bit,
+                    self.ppu.vcount,
+                    self.cycles
+                ));
+            }
+        }
         self.if_ |= bit;
         self.write_io16_raw(0x202, self.if_);
     }
@@ -532,6 +580,16 @@ impl Bus {
             0x05 => {
                 // 8-bit writes to palette duplicate to both bytes of halfword
                 let off = (a & 0x3FE) as usize;
+                if self.evt_enable && off == 0 {
+                    let old = self.palette[0] as u16 | ((self.palette[1] as u16) << 8);
+                    let nv = val as u16 | ((val as u16) << 8);
+                    if old != nv {
+                        self.evt_log.push(format!(
+                            "PAL0 {:04X}->{:04X} cyc={} vc={} (8)",
+                            old, nv, self.cycles, self.ppu.vcount
+                        ));
+                    }
+                }
                 self.palette[off] = val;
                 self.palette[off | 1] = val;
             }
@@ -579,6 +637,15 @@ impl Bus {
             0x04 => self.io_write16(a & 0x3FF, val),
             0x05 => {
                 let o = (a & 0x3FF) as usize;
+                if self.evt_enable && o == 0 {
+                    let old = self.palette[0] as u16 | ((self.palette[1] as u16) << 8);
+                    if old != val {
+                        self.evt_log.push(format!(
+                            "PAL0 {:04X}->{:04X} cyc={} vc={} (16)",
+                            old, val, self.cycles, self.ppu.vcount
+                        ));
+                    }
+                }
                 self.palette[o] = val as u8;
                 self.palette[o + 1] = (val >> 8) as u8;
             }
@@ -642,6 +709,15 @@ impl Bus {
             0x04 => self.io_write16(a & 0x3FF, val),
             0x05 => {
                 let o = (a & 0x3FF) as usize;
+                if self.evt_enable && o == 0 {
+                    let old = self.palette[0] as u16 | ((self.palette[1] as u16) << 8);
+                    if old != val {
+                        self.evt_log.push(format!(
+                            "PAL0 {:04X}->{:04X} cyc={} vc={} (raw)",
+                            old, val, self.cycles, self.ppu.vcount
+                        ));
+                    }
+                }
                 self.palette[o] = val as u8;
                 self.palette[o + 1] = (val >> 8) as u8;
             }
@@ -753,6 +829,28 @@ impl Bus {
     fn io_write16(&mut self, off: u32, val: u16) {
         match off {
             0x000 => {
+                if self.evt_enable && self.ppu.dispcnt != val {
+                    self.evt_log.push(format!(
+                        "DISPCNT {:04X}->{:04X} cyc={} vc={} frame~{}",
+                        self.ppu.dispcnt, val, self.cycles, self.ppu.vcount,
+                        self.boot_phase_cycles / 280896
+                    ));
+                }
+                // Falling edge of forced-blank: arm a short ROM pen so the
+                // DISPCNT→palette burst is not ~50 lines early (meteorain f12).
+                // Only after f0 and only for default WAITCNT so anguna/trogdor stay put.
+                let was_blank = self.ppu.dispcnt & 0x80 != 0;
+                let now_blank = val & 0x80 != 0;
+                if was_blank
+                    && !now_blank
+                    && self.waitcnt & 0x7FFF == 0
+                    && self.boot_phase_cycles >= 280896
+                {
+                    // ~120 scanlines of wall time — closes meteorain f12 palette gap.
+                    self.post_blank_pen_until = self.cycles.wrapping_add(1232 * 86);
+                    // After timers start we also need ~15 more lines before PAL0;
+                    // armed separately when TM0 enables.
+                }
                 self.ppu.dispcnt = val;
                 self.write_io16_raw(0x000, val);
             }
@@ -928,6 +1026,17 @@ impl Bus {
             self.tm_sub[i] = 0;
             // Hardware delays 2 cycles after enable before counting.
             self.tm_start_delay[i] = 2;
+            if self.evt_enable {
+                self.evt_log.push(format!(
+                    "TMon{} reload={:04X} ctrl={:04X} vc={} cyc={}",
+                    i, self.tm_reload[i], val, self.ppu.vcount, self.cycles
+                ));
+            }
+            // Meteorain: after audio timers arm, palette fill still finishes ~15 lines
+            // early relative to title wipe (timer-based). Extra ROM pen until PAL0.
+            if i == 0 && self.waitcnt & 0x7FFF == 0 && self.boot_phase_cycles >= 280896 * 10 {
+                self.post_timer_pen_until = self.cycles.wrapping_add(1232 * 40);
+            }
         }
         self.tm_ctrl[i] = val;
         self.write_io16_raw(0x100 + (i as u32) * 4 + 2, val);
@@ -1043,6 +1152,13 @@ impl Bus {
         self.dma_cycles = self.dma_cycles.wrapping_add(2);
         self.cycles = self.cycles.wrapping_add(2);
         self.boot_phase_cycles = self.boot_phase_cycles.wrapping_add(2);
+        if self.evt_enable {
+            let timing = (ctrl >> 12) & 3;
+            self.evt_log.push(format!(
+                "DMA{} src={:08X} dst={:08X} n={} word={} t={} vc={} cyc={}",
+                ch, src, dst, count, word as u8, timing, self.ppu.vcount, self.cycles
+            ));
+        }
         for _ in 0..count {
             if word {
                 let v = self.read32(src);

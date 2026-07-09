@@ -10,7 +10,7 @@ use gba::Gba;
 use std::sync::Mutex;
 
 // ── Native test helpers ──────────────────────────────────
-pub struct EmuHandle(Box<Gba>);
+pub struct EmuHandle(pub Box<Gba>);
 
 pub fn create_gba() -> EmuHandle {
     EmuHandle(Box::new(Gba::new()))
