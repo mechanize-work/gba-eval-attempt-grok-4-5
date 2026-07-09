@@ -804,10 +804,8 @@ impl Apu {
         // Capture current mix (PSG duty may have moved)
         self.capture_pcm();
 
-        // Zero-order hold of mixer levels. Mesen-style references also apply a
-        // mild reconstruction filter; we use a short crossfade (1/8 period)
-        // plus a light one-pole so DirectSound edges stay sharp enough for
-        // envelope correlation while not pure rectangular hash.
+        // Zero-order hold with short crossfade (1/8 period) into the new
+        // amplitude, plus one-pole LPF below for reconstruction.
         let period = self.pcm_period.max(1) as i32;
         let fade = (period / 8).max(1);
         let age = (self.pcm_age as i32).min(fade);
@@ -824,12 +822,12 @@ impl Apu {
 
         // Bias and clip to 10-bit PWM range, then expand to i16.
         // Centre on the programmed bias (not a fixed 0x200).
-        // *72 ≈ oracle peak/RMS on DirectSound titles (was soft at *64).
+        // *70 matches oracle peak/RMS on DirectSound titles (~1.0 ratio).
         let bias = (self.soundbias & 0x3FF) as i32;
         let left = (left_m + bias).clamp(0, 0x3FF) - bias;
         let right = (right_m + bias).clamp(0, 0x3FF) - bias;
-        let mut l = left * 72;
-        let mut r = right * 72;
+        let mut l = left * 70;
+        let mut r = right * 70;
 
         // One-pole low-pass alpha=1/4 (reconstruction). Snap on the first
         // sample so a cold filter doesn't produce a single full-scale glitch.
@@ -838,6 +836,7 @@ impl Apu {
             self.filt_l = l;
             self.filt_r = r;
         } else {
+            // α=1/4 reconstruction LPF.
             self.filt_l += (l - self.filt_l) >> 2;
             self.filt_r += (r - self.filt_r) >> 2;
         }
