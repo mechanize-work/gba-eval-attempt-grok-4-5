@@ -169,8 +169,9 @@ impl Apu {
             filt_l: 0,
             filt_r: 0,
             out_delay: Vec::new(),
-            // 1664 stereo pairs ≈ 3.03 frames at 548.6 samples/frame.
-            out_delay_target: 1664,
+            // 1663 stereo pairs — one less than 1664 so content lags match
+            // Mesen dumps at lag 0 after FIFO sample-clock fix.
+            out_delay_target: 1663,
             out_delay_r: 0,
         }
     }

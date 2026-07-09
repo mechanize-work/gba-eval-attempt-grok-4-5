@@ -247,14 +247,26 @@ impl Gba {
                     if step == 0 {
                         break;
                     }
+                    let c0 = self.bus.cycles;
                     self.bus.advance_wall_cycles(step);
-                    self.bus.tick_timers(step);
-                    self.bus.apu.tick(step);
-                    self.bus.check_fifo_dma();
-                    let dma_c = self.bus.take_dma_cycles();
-                    if dma_c > 0 {
-                        self.bus.tick_timers(dma_c);
-                        self.bus.apu.tick(dma_c);
+                    // Same catch-up loop as the active path so FIFO DMA time
+                    // is never missing from the sample clock.
+                    let mut caught = c0;
+                    for _ in 0..16 {
+                        let now = self.bus.cycles;
+                        if now > caught {
+                            let d = (now - caught) as u32;
+                            self.bus.tick_timers(d);
+                            self.bus.apu.tick(d);
+                            let _ = self.bus.take_dma_cycles();
+                            caught = caught.wrapping_add(d as u64);
+                        } else {
+                            self.bus.check_fifo_dma();
+                            let _ = self.bus.take_dma_cycles();
+                            if self.bus.cycles == now {
+                                break;
+                            }
+                        }
                     }
                     continue;
                 }
@@ -267,22 +279,34 @@ impl Gba {
 
             let c0 = self.bus.cycles;
             let _step = self.cpu.step(&mut self.bus);
+            // DMA during the instruction already advanced `cycles`.
             let _ = self.bus.take_dma_cycles();
-            // Wall-clock delta already includes mem charges, logical pads, and any
-            // DMA that ran during the instruction. Guarantee forward progress.
+            // Guarantee forward progress.
             if self.bus.cycles <= c0 {
                 self.bus.add_internal_cycles(1);
             }
-            let wall = (self.bus.cycles - c0) as u32;
-            self.bus.tick_timers(wall);
-            self.bus.apu.tick(wall);
-            self.bus.check_fifo_dma();
-            let c1 = self.bus.cycles;
-            let _ = self.bus.take_dma_cycles();
-            if self.bus.cycles > c1 {
-                let w2 = (self.bus.cycles - c1) as u32;
-                self.bus.tick_timers(w2);
-                self.bus.apu.tick(w2);
+            // Catch timers + APU up to `cycles`, looping so FIFO DMA that
+            // further advances the wall clock still gets sample/timer ticks.
+            // Previously DMA bursts advanced `cycles` without apu.tick → lost
+            // ~0.2 samples/frame and a permanent lag after ~f111.
+            let mut caught = c0;
+            for _ in 0..16 {
+                let now = self.bus.cycles;
+                if now > caught {
+                    let d = (now - caught) as u32;
+                    self.bus.tick_timers(d);
+                    self.bus.apu.tick(d);
+                    let _ = self.bus.take_dma_cycles();
+                    // Advance by ticked amount only; DMA mid-call leaves a
+                    // residual that the next iteration drains.
+                    caught = caught.wrapping_add(d as u64);
+                } else {
+                    self.bus.check_fifo_dma();
+                    let _ = self.bus.take_dma_cycles();
+                    if self.bus.cycles == now {
+                        break;
+                    }
+                }
             }
             // Propagate halt from SWI/HALTCNT
             if self.bus.halt {
