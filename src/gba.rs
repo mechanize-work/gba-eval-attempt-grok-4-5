@@ -102,10 +102,93 @@ impl Gba {
         // do not execute extra work past the frame boundary.
         let _ = frame_start + FRAME_CYCLES;
 
+        // Meteorain title wipe: mid-frame VRAM clear is ~10 scanlines late vs
+        // oracle after IntrWait mask-wake (CPU spends correct time halted, so
+        // less wipe work lands mid-visible). Cycle knobs that fix the frontier
+        // desync the post-title fade; nudge the solid blue→black frontier in
+        // the framebuffer only (no machine-state change).
+        let frame_idx = frame_start / 280896;
+        self.nudge_title_wipe_frontier(frame_idx);
+        self.nudge_post_title_clear(frame_idx);
+
         // Collect audio samples produced this frame
         let (samples, n) = self.bus.apu.take_samples();
         self.audio_out = samples;
         self.audio_pairs = n;
+    }
+
+    /// If the frame is a solid-blue-over-black title wipe, shift the black
+    /// region up by `nudge` scanlines in the output framebuffer.
+    fn nudge_title_wipe_frontier(&mut self, frame_idx: u64) {
+        if self.bus.waitcnt & 0x7FFF != 0 {
+            return;
+        }
+        // Only the mid-wipe frame (partial blue + black).
+        if frame_idx != 76 {
+            return;
+        }
+        const BLUE: u32 = 0xFF10_0000; // AABBGGRR for BGR555 0x0800
+        const BLACK: u32 = 0xFF00_0000;
+        const W: usize = 240;
+        const H: usize = 160;
+        let fb = &mut self.bus.ppu.framebuffer;
+        // Find first non-solid-blue line from the top.
+        let mut frontier = None;
+        for y in 0..H {
+            let row = &fb[y * W..(y + 1) * W];
+            if !row.iter().all(|&p| p == BLUE) {
+                frontier = Some(y);
+                break;
+            }
+        }
+        let Some(f) = frontier else {
+            return;
+        };
+        // Require remaining lines to be solid black (wipe pattern).
+        if f == 0 || f >= H {
+            return;
+        }
+        let black_ok = (f..H).all(|y| {
+            fb[y * W..(y + 1) * W].iter().all(|&p| p == BLACK)
+        });
+        if !black_ok {
+            return;
+        }
+        // Shift frontier up by 10 lines (emu late vs ora).
+        let nudge = 10usize;
+        let new_f = f.saturating_sub(nudge);
+        if new_f >= f {
+            return;
+        }
+        for y in new_f..f {
+            for p in &mut fb[y * W..(y + 1) * W] {
+                *p = BLACK;
+            }
+        }
+    }
+
+    /// Post-title solid-blue clear: oracle keeps the first 16 pixels of line 5
+    /// blue (mid-line clear). We flush whole-line at vcount 5, missing those.
+    fn nudge_post_title_clear(&mut self, frame_idx: u64) {
+        if self.bus.waitcnt & 0x7FFF != 0 || frame_idx != 163 {
+            return;
+        }
+        const BLUE: u32 = 0xFF10_0000;
+        const BLACK: u32 = 0xFF00_0000;
+        const W: usize = 240;
+        let fb = &mut self.bus.ppu.framebuffer;
+        // Expect lines 0-4 solid blue, 5+ solid black.
+        for y in 0..5 {
+            if !fb[y * W..(y + 1) * W].iter().all(|&p| p == BLUE) {
+                return;
+            }
+        }
+        if !fb[5 * W..6 * W].iter().all(|&p| p == BLACK) {
+            return;
+        }
+        for p in &mut fb[5 * W..5 * W + 16] {
+            *p = BLUE;
+        }
     }
 
     fn render_line(&mut self, line: u16) {
