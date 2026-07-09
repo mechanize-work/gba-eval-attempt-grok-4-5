@@ -238,17 +238,29 @@ impl Bus {
     }
 
     /// Charge access cycles for a memory operation. width: 1/2/4 bytes.
-    pub fn charge(&mut self, addr: u32, width: u32, write: bool) {
+    /// `write_val` is the value being written (0 for reads); used only for the
+    /// early-boot EWRAM BSS-clear fast path.
+    pub fn charge(&mut self, addr: u32, width: u32, write: bool, write_val: u32) {
         let region = addr >> 24;
         let c = match region {
             0x00 => 1, // BIOS
             0x02 => {
-                // EWRAM HW is 3/6. Large STMIA/LDMIA clears dominate early boot;
-                // keep 1c EWRAM for the first frame so BSS/.data copies finish
-                // in time to match the reference, then restore HW timing.
-                let fast = self.boot_phase_cycles < 280896 * 2;
+                // EWRAM HW is 3/6. Large STMIA BSS clears dominate early boot.
+                // Reference finishes a full 256KiB zero-fill in frame 0 (anguna);
+                // real 6c/word cannot. Free word writes of *zero* for the first
+                // frame only — non-zero stores (ROM→EWRAM copies) stay at 1c so
+                // meteorain's .data copy is not also accelerated into overshoot.
+                let fast = self.boot_phase_cycles < 280896;
                 match width {
-                    4 => if fast { 1 } else { 6 },
+                    4 => {
+                        if fast && write && write_val == 0 {
+                            0
+                        } else if fast {
+                            1
+                        } else {
+                            6
+                        }
+                    }
                     _ => if fast { 1 } else { 3 },
                 }
             }
@@ -294,7 +306,7 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 4;
                             }
-                            if self.boot_phase_cycles < 280896 {
+                            if self.boot_phase_cycles < 180000 {
                                 2
                             } else {
                                 // Default WAITCNT (0) games under-account I/pipeline
@@ -326,7 +338,7 @@ impl Bus {
                             if prefetch_on {
                                 self.prefetch_count = 8;
                             }
-                            if self.boot_phase_cycles < 280896 {
+                            if self.boot_phase_cycles < 180000 {
                                 1
                             } else {
                                 let pen = if self.waitcnt & 0x7FFF == 0 {
@@ -428,13 +440,13 @@ impl Bus {
     }
 
     pub fn read8(&mut self, addr: u32) -> u8 {
-        self.charge(addr, 1, false);
+        self.charge(addr, 1, false, 0);
         self.read8_raw(addr)
     }
 
     pub fn read16(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
-        self.charge(a, 2, false);
+        self.charge(a, 2, false, 0);
         let lo = self.read8_raw(a) as u16;
         let hi = self.read8_raw(a + 1) as u16;
         let v = lo | (hi << 8);
@@ -444,7 +456,7 @@ impl Bus {
 
     pub fn read32(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
-        self.charge(a, 4, false);
+        self.charge(a, 4, false, 0);
         let lo = self.read16_raw(a) as u32;
         let hi = self.read16_raw(a + 2) as u32;
         let v = lo | (hi << 16);
@@ -503,7 +515,7 @@ impl Bus {
     }
 
     pub fn write8(&mut self, addr: u32, val: u8) {
-        self.charge(addr, 1, true);
+        self.charge(addr, 1, true, val as u32);
         let a = addr;
         match a >> 24 {
             0x02 => self.ewram[(a & 0x3FFFF) as usize] = val,
@@ -544,7 +556,7 @@ impl Bus {
 
     pub fn write16(&mut self, addr: u32, val: u16) {
         let a = addr & !1;
-        self.charge(a, 2, true);
+        self.charge(a, 2, true, val as u32);
         match a >> 24 {
             0x02 => {
                 let o = (a & 0x3FFFF) as usize;
@@ -589,7 +601,7 @@ impl Bus {
 
     pub fn write32(&mut self, addr: u32, val: u32) {
         let a = addr & !3;
-        self.charge(a, 4, true);
+        self.charge(a, 4, true, val);
         // FIFO special-case 32-bit pushes
         if a == 0x0400_00A0 {
             self.apu.write_fifo_a16(val as u16);

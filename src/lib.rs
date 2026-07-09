@@ -40,6 +40,9 @@ pub fn gba_take_audio(h: &mut EmuHandle) -> Vec<i16> {
 pub fn gba_cpu_pc(h: &EmuHandle) -> u32 {
     h.0.cpu.r[15]
 }
+pub fn gba_cpu_reg(h: &EmuHandle, i: usize) -> u32 {
+    h.0.cpu.r[i]
+}
 pub fn gba_cpu_cpsr(h: &EmuHandle) -> u32 {
     h.0.cpu.cpsr
 }
