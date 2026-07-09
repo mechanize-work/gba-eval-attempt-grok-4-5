@@ -78,8 +78,6 @@ pub struct Apu {
 
     /// CPU cycles per output sample (512 → 32768 Hz, 256 → 65536 Hz, …)
     cycles_per_sample: u32,
-    /// Output sample index for micro sample-clock stretch vs oracle.
-    sample_clock_i: u32,
 
     // --- Resampler state (linear hold-to-output with gentle reconstruction) ---
     /// Previous / current mixed PCM (pre-scale, centered ~0)
@@ -162,7 +160,6 @@ impl Apu {
             samples: Vec::with_capacity(4096),
             sample_count: 0,
             cycles_per_sample: 512,
-            sample_clock_i: 0,
             pcm_prev_l: 0,
             pcm_prev_r: 0,
             pcm_l: 0,
@@ -506,16 +503,9 @@ impl Apu {
         self.pcm_age = self.pcm_age.saturating_add(cycles);
 
         self.sample_accum += cycles;
-        // Stretch sample clock by +1 cycle every 1600 samples (~0.06%) so
-        // long-run trogdor phase stays locked (else ~30-sample drift / 50k).
-        while self.sample_accum >= self.cycles_per_sample.max(1) {
-            let stretch = if self.sample_clock_i % 1600 == 1599 { 1 } else { 0 };
-            let cps = self.cycles_per_sample.max(1) + stretch;
-            if self.sample_accum < cps {
-                break;
-            }
+        let cps = self.cycles_per_sample.max(1);
+        while self.sample_accum >= cps {
             self.sample_accum -= cps;
-            self.sample_clock_i = self.sample_clock_i.wrapping_add(1);
             self.emit_sample();
         }
     }
