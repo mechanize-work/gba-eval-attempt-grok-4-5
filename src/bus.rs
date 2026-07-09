@@ -923,7 +923,10 @@ impl Bus {
             0x10C => self.tm_counter[3],
             0x10E => self.tm_ctrl[3],
             0x120..=0x12E => self.read_io16_raw(off), // serial
-            0x130 => self.keys | 0xFC00,
+            // KEYINPUT: bits 0-9 active-low keys; bits 10-15 unused (read as 0
+            // on hardware / most emulators). Returning 0xFC00 made idle reads
+            // 0xFFFF, which breaks games that compare KEYINPUT == 0x03FF.
+            0x130 => self.keys & 0x3FF,
             0x132 => self.read_io16_raw(0x132),
             0x134 => self.read_io16_raw(0x134), // RCNT
             0x200 => self.ie,

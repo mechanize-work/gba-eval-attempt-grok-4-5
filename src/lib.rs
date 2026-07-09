@@ -310,3 +310,70 @@ pub fn gba_debug_pal(h: &EmuHandle) -> String {
     s
 }
 
+/// FNV-1a style fingerprints for RAM regions (debug).
+pub fn gba_mem_fingerprint(h: &EmuHandle) -> String {
+    fn fnv(data: &[u8]) -> u64 {
+        let mut h = 0xcbf29ce484222325u64;
+        for &b in data {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+    let b = &h.0.bus;
+    format!(
+        "IWRAM={:016x} EWRAM={:016x} VRAM={:016x} PAL={:016x} OAM={:016x} KEY={:03x} IE={:04x} IF={:04x}",
+        fnv(&b.iwram),
+        fnv(&b.ewram),
+        fnv(&b.vram),
+        fnv(&b.palette),
+        fnv(&b.oam),
+        (!b.keys) & 0x3FF,
+        b.ie,
+        b.if_,
+    )
+}
+
+/// First differing IWRAM word (offset, idle, press) for debug.
+pub fn gba_iwram_first_diff(a: &EmuHandle, b: &EmuHandle) -> Option<(usize, u32, u32)> {
+    let ia = &a.0.bus.iwram;
+    let ib = &b.0.bus.iwram;
+    for i in (0..ia.len()).step_by(4) {
+        let va = u32::from_le_bytes([ia[i], ia[i+1], ia[i+2], ia[i+3]]);
+        let vb = u32::from_le_bytes([ib[i], ib[i+1], ib[i+2], ib[i+3]]);
+        if va != vb {
+            return Some((i, va, vb));
+        }
+    }
+    None
+}
+
+pub fn gba_ewram_first_diff(a: &EmuHandle, b: &EmuHandle) -> Option<(usize, u32, u32)> {
+    let ia = &a.0.bus.ewram;
+    let ib = &b.0.bus.ewram;
+    for i in (0..ia.len()).step_by(4) {
+        let va = u32::from_le_bytes([ia[i], ia[i+1], ia[i+2], ia[i+3]]);
+        let vb = u32::from_le_bytes([ib[i], ib[i+1], ib[i+2], ib[i+3]]);
+        if va != vb {
+            return Some((i, va, vb));
+        }
+    }
+    None
+}
+
+pub fn gba_count_ram_diffs(a: &EmuHandle, b: &EmuHandle) -> (u32, u32, u32) {
+    let mut iw = 0u32;
+    let mut ew = 0u32;
+    let mut vr = 0u32;
+    for i in 0..a.0.bus.iwram.len() {
+        if a.0.bus.iwram[i] != b.0.bus.iwram[i] { iw += 1; }
+    }
+    for i in 0..a.0.bus.ewram.len() {
+        if a.0.bus.ewram[i] != b.0.bus.ewram[i] { ew += 1; }
+    }
+    for i in 0..a.0.bus.vram.len() {
+        if a.0.bus.vram[i] != b.0.bus.vram[i] { vr += 1; }
+    }
+    (iw, ew, vr)
+}
+
