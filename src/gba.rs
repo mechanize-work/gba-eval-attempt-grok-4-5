@@ -307,8 +307,7 @@ impl Gba {
                 let now = self.bus.cycles;
                 if now > caught {
                     let d = (now - caught) as u32;
-                    self.bus.tick_timers(d);
-                    self.bus.apu.tick(d);
+                    self.bus.tick_timers_and_apu(d);
                     let _ = self.bus.take_dma_cycles();
                     // Advance by ticked amount only; DMA mid-call leaves a
                     // residual that the next iteration drains.
@@ -369,8 +368,7 @@ impl Gba {
             let now = self.bus.cycles;
             if now > caught {
                 let d = (now - caught) as u32;
-                self.bus.tick_timers(d);
-                self.bus.apu.tick(d);
+                self.bus.tick_timers_and_apu(d);
                 let _ = self.bus.take_dma_cycles();
                 caught = caught.wrapping_add(d as u64);
             } else {

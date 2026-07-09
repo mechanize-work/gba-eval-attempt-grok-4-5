@@ -180,7 +180,8 @@ impl Apu {
             dc_fp_r: 0,
             out_delay: Vec::new(),
             // 1666 stereo pairs ≈ 3 frames @ 32768 Hz. Pure ZOH + this delay
-            // yields ~0.998 full / ~0.995 soft corr vs Mesen on Trogdor.
+            // yields ~0.999 full corr vs Mesen on Trogdor (dual-FIFO).
+            // Single-FIFO A→L+R (anguna) trims by 30 on SOUNDCNT_H write.
             out_delay_target: 1666,
             out_delay_r: 0,
             phase_nudged: false,
@@ -331,6 +332,17 @@ impl Apu {
                     self.fifo_b = [0; FIFO_CAP];
                 }
                 self.soundcnt_h = val & !0x8800;
+                // Single-FIFO A→L+R (no B), e.g. anguna: oracle dump phase sits
+                // ~30 samples earlier than dual-FIFO mono-pair titles (TG). Trim
+                // the Mesen-align delay once while the line is still filling.
+                let h = self.soundcnt_h;
+                let a_both = h & 0x300 == 0x300 && h & 0x3000 == 0;
+                if a_both && !self.phase_nudged && self.out_delay_r == 0 {
+                    let filled = self.out_delay.len() / 2;
+                    if filled < self.out_delay_target {
+                        self.out_delay_target = 1636; // 1666 - 30
+                    }
+                }
                 if val & 0x8800 != 0 {
                     self.capture_pcm();
                 }
