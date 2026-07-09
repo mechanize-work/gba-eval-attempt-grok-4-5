@@ -1497,12 +1497,53 @@ impl Bus {
         if cycles == 0 {
             return;
         }
+        // Large atomic DMA (anguna ROM→VRAM ~70k cycles) used to land as one
+        // bulk tick. A 64-slot overflow buffer saturated (~60k cycles @ period
+        // 924) and dropped FIFO pops for the tail — permanent phase error
+        // after f383. Chunk so every overflow is scheduled.
+        let mut left = cycles;
+        while left > 0 {
+            let chunk = left.min(self.fifo_overflow_chunk_limit());
+            self.tick_timers_and_apu_chunk(chunk);
+            left -= chunk;
+        }
+    }
+
+    /// Max cycles per inner batch so the overflow event buffer cannot fill.
+    fn fifo_overflow_chunk_limit(&self) -> u32 {
+        // 240 slots reserved below; leave margin. period*prescale min over live
+        // FIFO timers; default 512 keeps APU sample-clock batches reasonable.
+        const MAX_EV: u32 = 200;
+        let mut step = 512u32;
+        for i in 0..2usize {
+            let ctrl = self.tm_ctrl[i];
+            if ctrl & 0x80 == 0 {
+                continue;
+            }
+            if i > 0 && (ctrl & 0x4) != 0 {
+                continue;
+            }
+            let prescale = match ctrl & 3 {
+                0 => 1u32,
+                1 => 64,
+                2 => 256,
+                _ => 1024,
+            };
+            let period = (0x10000u32 - self.tm_reload[i] as u32).max(1);
+            step = step.min(period.saturating_mul(prescale).max(1));
+        }
+        step.saturating_mul(MAX_EV).max(1)
+    }
+
+    fn tick_timers_and_apu_chunk(&mut self, cycles: u32) {
+        if cycles == 0 {
+            return;
+        }
         self.timer_tick_cycles = self.timer_tick_cycles.wrapping_add(cycles as u64);
 
         // Collect (offset_in_batch, timer_idx) for FIFO-relevant overflows.
-        // Stack buffer: a single CPU insn batch is rarely >~32 cycles of FIFO
-        // pops (period ≥32); 64 slots is plenty without heap traffic.
-        let mut events = [(0u32, 0u8); 64];
+        // Sized for the chunk limit above (200 events + margin).
+        let mut events = [(0u32, 0u8); 256];
         let mut n_ev = 0usize;
         for i in 0..2usize {
             let ctrl = self.tm_ctrl[i];
