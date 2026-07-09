@@ -231,3 +231,39 @@ path = "src/bin/xniq_vid.rs"
 [[bin]]
 name = "ang_postmos"
 path = "src/bin/ang_postmos.rs"
+
+[[bin]]
+name = "ang_oam780"
+path = "src/bin/ang_oam780.rs"
+
+[[bin]]
+name = "ang_oamcmp"
+path = "src/bin/ang_oamcmp.rs"
+
+[[bin]]
+name = "ang_hideghost"
+path = "src/bin/ang_hideghost.rs"
+
+[[bin]]
+name = "ang_objvram"
+path = "src/bin/ang_objvram.rs"
+
+[[bin]]
+name = "ang_prio780"
+path = "src/bin/ang_prio780.rs"
+
+[[bin]]
+name = "ang_ghostwhen"
+path = "src/bin/ang_ghostwhen.rs"
+
+[[bin]]
+name = "ang_noghost"
+path = "src/bin/ang_noghost.rs"
+
+[[bin]]
+name = "ang_atiming"
+path = "src/bin/ang_atiming.rs"
+
+[[bin]]
+name = "ang_noa_peq"
+path = "src/bin/ang_noa_peq.rs"
