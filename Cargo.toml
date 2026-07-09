@@ -99,3 +99,75 @@ path = "src/bin/ang_tr.rs"
 [[bin]]
 name = "ang_mosexp"
 path = "src/bin/ang_mosexp.rs"
+
+[[bin]]
+name = "ang_vramw"
+path = "src/bin/ang_vramw.rs"
+
+[[bin]]
+name = "ang_layers"
+path = "src/bin/ang_layers.rs"
+
+[[bin]]
+name = "ang_bg2"
+path = "src/bin/ang_bg2.rs"
+
+[[bin]]
+name = "ang_dmalog"
+path = "src/bin/ang_dmalog.rs"
+
+[[bin]]
+name = "ang_vramcmp"
+path = "src/bin/ang_vramcmp.rs"
+
+[[bin]]
+name = "ang_pix"
+path = "src/bin/ang_pix.rs"
+
+[[bin]]
+name = "ang_pal"
+path = "src/bin/ang_pal.rs"
+
+[[bin]]
+name = "ang_palfix"
+path = "src/bin/ang_palfix.rs"
+
+[[bin]]
+name = "ang_mosvar"
+path = "src/bin/ang_mosvar.rs"
+
+[[bin]]
+name = "ang_bg0"
+path = "src/bin/ang_bg0.rs"
+
+[[bin]]
+name = "ang_vmos"
+path = "src/bin/ang_vmos.rs"
+
+[[bin]]
+name = "ang_mapsrc"
+path = "src/bin/ang_mapsrc.rs"
+
+[[bin]]
+name = "ang_256"
+path = "src/bin/ang_256.rs"
+
+[[bin]]
+name = "ang_bankfix"
+path = "src/bin/ang_bankfix.rs"
+
+[[bin]]
+name = "ang_detail"
+path = "src/bin/ang_detail.rs"
+
+[[bin]]
+name = "ang_bg0late"
+path = "src/bin/ang_bg0late.rs"
+
+[[bin]]
+name = "ang_mosmix"
+path = "src/bin/ang_mosmix.rs"
+
+[[bin]]
+name = "ang_post"
+path = "src/bin/ang_post.rs"
